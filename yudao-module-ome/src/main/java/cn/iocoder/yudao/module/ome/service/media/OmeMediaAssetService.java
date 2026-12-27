@@ -24,4 +24,9 @@ public interface OmeMediaAssetService {
      * 校验当前用户是否有权查看指定关键帧抓拍图
      */
     OmeMediaAssetDO validateKeyframeAccess(Long userId, Long assetId);
+
+    /**
+     * 查询一个会话中由服务端抽帧并保存的 5 张图片资产（按 frame_index / id 顺序）。
+     */
+    List<OmeMediaAssetDO> getVisionFrames(Long sessionId);
 }

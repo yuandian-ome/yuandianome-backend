@@ -166,6 +166,11 @@ public class OmeMediaAssetServiceImpl implements OmeMediaAssetService {
         return validateMediaAccess(userId, assetId, "keyframe");
     }
 
+    @Override
+    public List<OmeMediaAssetDO> getVisionFrames(Long sessionId) {
+        return mediaAssetMapper.selectVisionFramesBySessionId(sessionId);
+    }
+
     private OmeMediaAssetDO validateMediaAccess(Long userId, Long assetId, String mediaType) {
         OmeMediaAssetDO asset = mediaAssetMapper.selectById(assetId);
         if (asset == null || !mediaType.equals(asset.getMediaType())) {

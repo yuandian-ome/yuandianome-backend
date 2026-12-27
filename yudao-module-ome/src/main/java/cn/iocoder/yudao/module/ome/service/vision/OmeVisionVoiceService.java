@@ -93,6 +93,8 @@ public class OmeVisionVoiceService {
     @org.springframework.beans.factory.annotation.Autowired
     private OmeVisionRecognitionService recognitionService;
     @org.springframework.beans.factory.annotation.Autowired
+    private OmeVisionFrameService visionFrameService;
+    @org.springframework.beans.factory.annotation.Autowired
     private OmeDeviceMapper deviceMapper;
     @org.springframework.beans.factory.annotation.Autowired
     private OmeFridgeSessionMapper sessionMapper;
@@ -228,6 +230,7 @@ public class OmeVisionVoiceService {
 
                 Map<String, Object> w = new LinkedHashMap<>();
                 w.put("candidateId", c.id);
+                w.put("frameAssetIds", new ArrayList<>(c.frameAssetIds));
                 w.put("observationId", observation.getId());
                 w.put("beliefId", belief == null ? null : belief.getId());
                 w.put("name", name);
@@ -286,6 +289,7 @@ public class OmeVisionVoiceService {
                     sendError(live, "frames could not be decoded");
                     return;
                 }
+                List<Long> frameAssetIds = visionFrameService.recordFrames(live.session, frames);
 
                 live.conversation.appendAudio(Base64.getEncoder().encodeToString(new byte[32000]));
                 live.conversation.appendVideo(sheet);
@@ -301,6 +305,10 @@ public class OmeVisionVoiceService {
                 JsonObject args = parseArgs(recordCall);
                 Map<String, Object> result = recognitionService.normalizeToolResult(args, hint);
                 Candidate c = new Candidate(live.nextCandidateId.getAndIncrement(), result, hint);
+                if (!frameAssetIds.isEmpty()) {
+                    c.frameAssetIds.addAll(frameAssetIds);
+                    visionFrameService.linkCandidate(frameAssetIds, c.id);
+                }
                 String status = str(result.get("status"));
                 if ("committed".equals(status)) {
                     c.state = "committed";
@@ -922,6 +930,7 @@ public class OmeVisionVoiceService {
         public final long id;
         public final Map<String, Object> result;
         public final String actionHint;
+        public final List<Long> frameAssetIds = new ArrayList<>();
         public String question;
         public String state; // committed / awaiting_confirmation / confirmed / cancelled
 
