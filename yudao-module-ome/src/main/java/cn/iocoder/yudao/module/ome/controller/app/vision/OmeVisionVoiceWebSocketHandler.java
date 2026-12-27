@@ -105,6 +105,12 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
                     voiceService.hello(live, msg);
                     break;
                 case "observe": {
+                    if (msg.has("video") && !msg.get("video").isJsonNull()
+                            && !msg.get("video").getAsString().isBlank()) {
+                        voiceService.observeVideo(live, msg.get("video").getAsString(),
+                                msg.has("actionHint") ? msg.get("actionHint").getAsString() : null);
+                        break;
+                    }
                     List<String> frames = readFrames(msg);
                     if (frames == null || frames.size() != 5) {
                         sendError(session, "observe needs exactly 5 frames");

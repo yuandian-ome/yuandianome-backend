@@ -30,7 +30,7 @@ public class OmeVisionVoiceWebSocketConfig implements WebSocketConfigurer {
     @Bean
     public ServletServerContainerFactoryBean omeVisionWebSocketContainer() {
         ServletServerContainerFactoryBean container = new ServletServerContainerFactoryBean();
-        container.setMaxTextMessageBufferSize(2 * 1024 * 1024);
+        container.setMaxTextMessageBufferSize(20 * 1024 * 1024);
         container.setMaxBinaryMessageBufferSize(2 * 1024 * 1024);
         container.setMaxSessionIdleTimeout(0L);
         return container;

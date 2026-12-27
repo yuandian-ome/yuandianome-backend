@@ -29,6 +29,9 @@ import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -39,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Comparator;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -83,6 +87,8 @@ public class OmeVisionVoiceService {
     private String apiKey;
     @Value("${ome.vision.qwen-url:wss://dashscope.aliyuncs.com/api-ws/v1/realtime}")
     private String qwenUrl;
+    @Value("${ome.vision.ffmpeg:ffmpeg}")
+    private String ffmpegPath;
 
     @org.springframework.beans.factory.annotation.Autowired
     private OmeVisionRecognitionService recognitionService;
@@ -330,6 +336,80 @@ public class OmeVisionVoiceService {
                 log.warn("[voice.observe][session {}] failed", live.session.getId(), ex);
                 sendError(live, "observe failed: " + rootMessage(ex));
             }
+        }
+    }
+
+    /** Receive a short H.265/MP4 clip and sample five frames server-side. */
+    public void observeVideo(LiveVoice live, String videoBase64, String inputActionHint) {
+        synchronized (live.lock) {
+            if (live.ended) return;
+            if (live.awaiting != null) {
+                sendError(live, "还有待回答的问题，请先回答或 /vision/answer 后再发送下一帧");
+                return;
+            }
+            try {
+                observe(live, extractFiveFrames(videoBase64), inputActionHint);
+            } catch (Exception ex) {
+                log.warn("[voice.observeVideo][session {}] failed", live.session.getId(), ex);
+                sendError(live, "observe video failed: " + rootMessage(ex));
+            }
+        }
+    }
+
+    private List<String> extractFiveFrames(String videoBase64) throws Exception {
+        if (videoBase64 == null || videoBase64.isBlank()) {
+            throw new IllegalStateException("video is empty");
+        }
+        String raw = videoBase64.trim();
+        if (raw.startsWith("data:") && raw.contains(",")) raw = raw.substring(raw.indexOf(',') + 1);
+        if (raw.length() > 16 * 1024 * 1024) {
+            throw new IllegalStateException("video base64 is too large (max ~16MB)");
+        }
+        byte[] video;
+        try {
+            video = Base64.getMimeDecoder().decode(raw);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException("video is not valid base64");
+        }
+        Path dir = Files.createTempDirectory("ome-vision-video-");
+        try {
+            Path input = dir.resolve("input.bin");
+            Files.write(input, video);
+            Path pattern = dir.resolve("frame_%d.jpg");
+            Path logFile = dir.resolve("ffmpeg.log");
+            ProcessBuilder pb = new ProcessBuilder(ffmpegPath, "-hide_banner", "-nostdin",
+                    "-loglevel", "error", "-i", input.toString(), "-an",
+                    "-vf", "fps=4,scale=640:-2", "-frames:v", "5", "-q:v", "3",
+                    "-y", pattern.toString());
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(logFile.toFile());
+            Process process = pb.start();
+            boolean finished = process.waitFor(30, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                throw new IllegalStateException("server ffmpeg timed out");
+            }
+            String log = Files.exists(logFile) ? Files.readString(logFile, StandardCharsets.UTF_8) : "";
+            if (process.exitValue() != 0) {
+                throw new IllegalStateException("server ffmpeg failed: " + log.substring(Math.max(0, log.length() - 500)));
+            }
+            List<Path> files;
+            try (var walk = Files.walk(dir)) {
+                files = walk.filter(p -> p.getFileName().toString().matches("frame_\\d+\\.jpg"))
+                        .sorted(Comparator.comparing(Path::toString)).limit(5).toList();
+            }
+            if (files.size() != 5) {
+                throw new IllegalStateException("server ffmpeg produced " + files.size() + " frames: " + log);
+            }
+            List<String> frames = new ArrayList<>();
+            for (Path f : files) frames.add(Base64.getEncoder().encodeToString(Files.readAllBytes(f)));
+            return frames;
+        } finally {
+            try (var walk = Files.walk(dir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            } catch (Exception ignored) {}
         }
     }
 
