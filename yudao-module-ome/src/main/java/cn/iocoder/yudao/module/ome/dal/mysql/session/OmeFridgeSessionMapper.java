@@ -12,6 +12,16 @@ public interface OmeFridgeSessionMapper extends BaseMapperX<OmeFridgeSessionDO> 
         return selectOne(OmeFridgeSessionDO::getSessionNo, sessionNo);
     }
 
+    default OmeFridgeSessionDO selectByDeviceIdAndRequestId(Long deviceId, String requestId) {
+        if (deviceId == null || requestId == null || requestId.isBlank()) {
+            return null;
+        }
+        return selectOne(new LambdaQueryWrapperX<OmeFridgeSessionDO>()
+                .eq(OmeFridgeSessionDO::getDeviceId, deviceId)
+                .eq(OmeFridgeSessionDO::getRequestId, requestId)
+                .last("LIMIT 1"));
+    }
+
     default OmeFridgeSessionDO selectLatestByHomeId(Long homeId) {
         return selectOne(new LambdaQueryWrapperX<OmeFridgeSessionDO>()
                 .eq(OmeFridgeSessionDO::getHomeId, homeId)

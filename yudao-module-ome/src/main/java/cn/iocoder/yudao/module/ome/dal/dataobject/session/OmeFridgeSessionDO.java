@@ -21,6 +21,8 @@ public class OmeFridgeSessionDO extends TenantBaseDO {
     @TableId
     private Long id;
     private String sessionNo;
+    /** 设备重试时的幂等号；同一设备同一条 requestId 返回同一会话 */
+    private String requestId;
     private Long deviceId;
     private Long homeId;
     /** cold_front / cold_back / freezer */
