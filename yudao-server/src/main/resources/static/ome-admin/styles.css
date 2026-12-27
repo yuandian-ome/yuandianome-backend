@@ -517,6 +517,15 @@ td:last-child:has(.action-menu.is-open) { z-index: 15; }
   line-height: 1.35;
 }
 .frame-gallery__item:hover { border-color: var(--brand); color: var(--brand); }
+.frame-thumb {
+  display: block;
+  width: 96px;
+  height: 72px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #edf2f8;
+}
 .profile-card {
   display: flex; align-items: center; gap: 12px;
   padding: 14px; margin: 4px 0 18px;

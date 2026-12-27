@@ -109,6 +109,7 @@
             { id: 'pending', label: '待确认队列', badge: 'pending', perm: PERM.CLARIFICATION_QUERY },
             { id: 'beliefs', label: '家庭食材', perm: PERM.BELIEF_QUERY },
             { id: 'voices', label: '语音记录', perm: PERM.VOICE_QUERY },
+            { id: 'frames', label: '抽帧图片', perm: PERM.SESSION_QUERY },
             { id: 'corrections', label: '纠错回流', perm: PERM.CORRECTION_QUERY },
           ],
         },
@@ -163,6 +164,7 @@
     pending: '待确认队列',
     beliefs: '家庭食材',
     voices: '语音记录',
+    frames: '抽帧图片',
     corrections: '纠错回流',
     quotas: '云配额',
     pipeline: '管道健康',
@@ -756,6 +758,7 @@
     if (state.page === 'events') return renderEvents(data);
     if (state.page === 'beliefs') return renderBeliefs(data);
     if (state.page === 'voices') return renderVoices(data);
+    if (state.page === 'frames') return renderFrames(data);
     if (state.page === 'pipeline') return renderPipeline(data);
     if (state.page === 'pending') return renderPending(data);
     if (state.page === 'corrections') return renderCorrections(data);
@@ -972,6 +975,28 @@
         ] },
       ], list.length, '搜索会话号、账号或设备号') +
       table(['会话', '所属账号', '用户 ID', '设备号', '开门', '关门', '时长', '状态', '观测', '操作'], rows);
+  }
+
+  function renderFrames(data) {
+    const list = [];
+    (data.sessions || []).forEach(function (s) {
+      (s.frames || []).forEach(function (f) {
+        list.push({
+          id: f.id, session: s.id, user: s.user, device: s.device, time: s.openedAt,
+          candidateId: f.candidateId, frameIndex: f.frameIndex, url: f.url, size: f.size,
+        });
+      });
+    });
+    list.sort(function (a, b) { return (b.id || 0) - (a.id || 0); });
+    const visible = list.filter(function (item) {
+      return keywordHit([item.session, item.user, item.device, item.frameIndex, item.candidateId]);
+    });
+    const rows = visible.map(function (item) {
+      return '<tr><td>' + esc(item.session) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.time) + '</td><td>' + esc(item.candidateId == null ? '—' : item.candidateId) + '</td><td>' + esc(item.frameIndex) + '</td><td><a href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer" title="点击查看原图"><img class="frame-thumb" src="' + esc(item.url) + '" alt="抽帧 ' + esc(item.frameIndex) + '" loading="lazy" /></a></td><td>' + Math.round((item.size || 0) / 1024) + ' KB</td><td><button class="link" data-open="session:' + item.session + '">会话详情</button></td></tr>';
+    });
+    return '<p class="page-note">服务端从每次视频 observe 中抽出的 5 张原始 JPEG。这里用于后台核验模型实际看到的画面；按最新抽帧倒序排列。</p>' +
+      queryBar([{ key: 'keyword', label: '搜索', placeholder: '会话号 / 账号 / 设备号 / 候选 / 帧号' }], visible.length, '搜索抽帧记录') +
+      table(['会话', '所属账号', '设备号', '开门时间', '候选', '帧号', '抽帧图片', '大小', '操作'], rows);
   }
 
   function renderBeliefs(data) {
