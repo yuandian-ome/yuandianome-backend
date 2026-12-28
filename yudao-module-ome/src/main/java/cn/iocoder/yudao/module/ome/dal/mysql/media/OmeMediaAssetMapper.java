@@ -20,6 +20,14 @@ public interface OmeMediaAssetMapper extends BaseMapperX<OmeMediaAssetDO> {
         return selectList(OmeMediaAssetDO::getSessionId, sessionId);
     }
 
+    default List<OmeMediaAssetDO> selectVisionFramesBySessionId(Long sessionId) {
+        return selectList(new LambdaQueryWrapperX<OmeMediaAssetDO>()
+                .eq(OmeMediaAssetDO::getSessionId, sessionId)
+                .eq(OmeMediaAssetDO::getMediaType, "vision_frame")
+                .eq(OmeMediaAssetDO::getStatus, "uploaded")
+                .orderByAsc(OmeMediaAssetDO::getId));
+    }
+
     default OmeMediaAssetDO selectUploadedKeyframeBySessionId(Long sessionId) {
         if (sessionId == null) {
             return null;

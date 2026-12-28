@@ -790,6 +790,13 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         ctx.observationCountBySession = ctx.observations.stream()
                 .filter(item -> item.getSessionId() != null)
                 .collect(Collectors.groupingBy(OmeObservationDO::getSessionId, Collectors.counting()));
+        ctx.visionFramesBySession = mediaAssetMapper.selectList(new LambdaQueryWrapper<OmeMediaAssetDO>()
+                        .eq(OmeMediaAssetDO::getMediaType, "vision_frame")
+                        .eq(OmeMediaAssetDO::getStatus, "uploaded")
+                        .orderByAsc(OmeMediaAssetDO::getId))
+                .stream()
+                .filter(item -> item.getSessionId() != null)
+                .collect(Collectors.groupingBy(OmeMediaAssetDO::getSessionId));
         ctx.beliefs = beliefMapper.selectList();
         ctx.beliefMap = ctx.beliefs.stream().collect(Collectors.toMap(OmeInventoryBeliefDO::getId, Function.identity(), (a, b) -> a));
         ctx.fridgeModels = fridgeModelMapper.selectList();
@@ -1297,6 +1304,20 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             row.put("status", displaySessionStatus(item.getStatus()));
             row.put("media", displayMediaStatus(item.getMediaStatus()));
             row.put("observations", ctx.observationCountBySession.getOrDefault(item.getId(), 0L));
+            List<Map<String, Object>> frames = new ArrayList<>();
+            List<OmeMediaAssetDO> frameAssets = ctx.visionFramesBySession.getOrDefault(item.getId(), List.of());
+            frameAssets.stream()
+                    .sorted(Comparator.comparing(frame -> frame.getFrameIndex() == null ? 0 : frame.getFrameIndex()))
+                    .forEach(frame -> {
+                        Map<String, Object> f = new LinkedHashMap<>();
+                        f.put("id", frame.getId());
+                        f.put("frameIndex", frame.getFrameIndex());
+                        f.put("candidateId", frame.getCandidateId());
+                        f.put("url", frame.getUrl());
+                        f.put("size", frame.getSize());
+                        frames.add(f);
+                    });
+            row.put("frames", frames);
             row.put("model", StrUtil.blankToDefault(item.getModelVersion(), "—"));
             row.put("fail", StrUtil.blankToDefault(item.getFailReason(), ""));
             list.add(row);
@@ -2123,6 +2144,8 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         private Map<Long, OmeFridgeSessionDO> sessionMap;
         private List<OmeObservationDO> observations;
         private Map<Long, Long> observationCountBySession;
+        /** sessionId -> vision_frame media assets (admin session-detail gallery). */
+        private Map<Long, List<OmeMediaAssetDO>> visionFramesBySession;
         private List<OmeInventoryBeliefDO> beliefs;
         private Map<Long, OmeInventoryBeliefDO> beliefMap;
         private List<OmeFridgeModelDO> fridgeModels;

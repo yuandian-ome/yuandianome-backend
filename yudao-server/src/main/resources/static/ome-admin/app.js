@@ -109,6 +109,7 @@
             { id: 'pending', label: '待确认队列', badge: 'pending', perm: PERM.CLARIFICATION_QUERY },
             { id: 'beliefs', label: '家庭食材', perm: PERM.BELIEF_QUERY },
             { id: 'voices', label: '语音记录', perm: PERM.VOICE_QUERY },
+            { id: 'frames', label: '抽帧图片', perm: PERM.SESSION_QUERY },
             { id: 'corrections', label: '纠错回流', perm: PERM.CORRECTION_QUERY },
           ],
         },
@@ -163,6 +164,7 @@
     pending: '待确认队列',
     beliefs: '家庭食材',
     voices: '语音记录',
+    frames: '抽帧图片',
     corrections: '纠错回流',
     quotas: '云配额',
     pipeline: '管道健康',
@@ -756,6 +758,7 @@
     if (state.page === 'events') return renderEvents(data);
     if (state.page === 'beliefs') return renderBeliefs(data);
     if (state.page === 'voices') return renderVoices(data);
+    if (state.page === 'frames') return renderFrames(data);
     if (state.page === 'pipeline') return renderPipeline(data);
     if (state.page === 'pending') return renderPending(data);
     if (state.page === 'corrections') return renderCorrections(data);
@@ -944,9 +947,10 @@
       return true;
     });
     const rows = list.map(function (item) {
-      return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.openedAt) + '</td><td>' + esc(item.closedAt) + '</td><td>' + esc(item.duration) + '</td><td>' + statusTag(item.status) + '</td><td>' + item.observations + '</td><td><button class="link" data-open="session:' + item.id + '">详情</button></td></tr>';
+      const frameCount = (item.frames || []).length;
+      return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.openedAt) + '</td><td>' + esc(item.closedAt) + '</td><td>' + esc(item.duration) + '</td><td>' + statusTag(item.status) + '</td><td>' + item.observations + (frameCount ? ' · 图 ' + frameCount : '') + '</td><td><button class="link" data-open="session:' + item.id + '">详情</button></td></tr>';
     });
-    return '<p class="page-note">一次开门到关门是一条会话。状态包括采集中、上传中、处理中、已完成、失败和上传超时。后台只看会话进度，不回放冰箱画面。</p>' +
+    return '<p class="page-note">一次开门到关门是一条会话。状态包括采集中、上传中、处理中、已完成、失败和上传超时。后台可看会话进度与抽帧核验图，不回放完整视频。</p>' +
       queryBar([
         { key: 'id', label: '会话号', placeholder: '请输入会话号' },
         { key: 'user', label: '所属账号', placeholder: '请输入户主姓名' },
@@ -971,6 +975,28 @@
         ] },
       ], list.length, '搜索会话号、账号或设备号') +
       table(['会话', '所属账号', '用户 ID', '设备号', '开门', '关门', '时长', '状态', '观测', '操作'], rows);
+  }
+
+  function renderFrames(data) {
+    const list = [];
+    (data.sessions || []).forEach(function (s) {
+      (s.frames || []).forEach(function (f) {
+        list.push({
+          id: f.id, session: s.id, user: s.user, device: s.device, time: s.openedAt,
+          candidateId: f.candidateId, frameIndex: f.frameIndex, url: f.url, size: f.size,
+        });
+      });
+    });
+    list.sort(function (a, b) { return (b.id || 0) - (a.id || 0); });
+    const visible = list.filter(function (item) {
+      return keywordHit([item.session, item.user, item.device, item.frameIndex, item.candidateId]);
+    });
+    const rows = visible.map(function (item) {
+      return '<tr><td>' + esc(item.session) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.time) + '</td><td>' + esc(item.candidateId == null ? '—' : item.candidateId) + '</td><td>' + esc(item.frameIndex) + '</td><td><a href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer" title="点击查看原图"><img class="frame-thumb" src="' + esc(item.url) + '" alt="抽帧 ' + esc(item.frameIndex) + '" loading="lazy" /></a></td><td>' + Math.round((item.size || 0) / 1024) + ' KB</td><td><button class="link" data-open="session:' + item.session + '">会话详情</button></td></tr>';
+    });
+    return '<p class="page-note">服务端从每次视频 observe 中抽出的 5 张原始 JPEG。这里用于后台核验模型实际看到的画面；按最新抽帧倒序排列。</p>' +
+      queryBar([{ key: 'keyword', label: '搜索', placeholder: '会话号 / 账号 / 设备号 / 候选 / 帧号' }], visible.length, '搜索抽帧记录') +
+      table(['会话', '所属账号', '设备号', '开门时间', '候选', '帧号', '抽帧图片', '大小', '操作'], rows);
   }
 
   function renderBeliefs(data) {
@@ -1970,7 +1996,8 @@
           '<span>模型</span><div>' + esc(item.model) + '</div>' +
           (item.fail ? '<span>失败原因</span><div>' + esc(item.fail) + '</div>' : '') +
         '</div>' +
-        sessionTimeline(item);
+        sessionTimeline(item) +
+        sessionFrameGallery(item);
       actions = /上传超时|失败/.test(item.status) && hasPerm(PERM.SESSION_UPDATE)
         ? '<button class="btn" data-act="retry-session" data-id="' + item.id + '">补偿处理</button>'
         : '';
@@ -2283,6 +2310,26 @@
         }).join('') +
       '</div>'
     );
+  }
+
+  function sessionFrameGallery(item) {
+    const frames = item.frames || [];
+    if (!frames.length) {
+      return '<h3 class="drawer__section" style="margin-top:16px">抽帧图片</h3>' +
+        '<p class="page-note">这次会话没有保存抽帧图片。</p>';
+    }
+    return '<h3 class="drawer__section" style="margin-top:16px">抽帧图片（' + frames.length + '）</h3>' +
+      '<div class="frame-gallery">' +
+      frames.map(function (frame) {
+        const index = frame.frameIndex == null ? '?' : frame.frameIndex;
+        const label = '第 ' + esc(index) + ' 帧' +
+          (frame.candidateId == null ? '' : ' · 候选 ' + esc(frame.candidateId));
+        return '<a class="frame-gallery__item" href="' + esc(frame.url) + '" target="_blank" rel="noopener noreferrer" title="点击查看原图">' +
+          '<img src="' + esc(frame.url) + '" alt="抽帧 ' + esc(index) + '" loading="lazy" />' +
+          '<span>' + label + '</span></a>';
+      }).join('') +
+      '</div>' +
+      '<p class="page-note" style="margin-top:8px">服务端从本次视频抽出的 5 张原图，点击可看大图。</p>';
   }
 
   function quotaBar(label, used, total) {

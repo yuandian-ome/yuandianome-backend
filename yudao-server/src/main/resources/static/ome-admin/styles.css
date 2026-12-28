@@ -487,6 +487,45 @@ td:last-child:has(.action-menu.is-open) { z-index: 15; }
   background: #fbfcfe;
 }
 .drawer .field { margin-bottom: 14px; }
+.frame-gallery {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.frame-gallery__item {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8fafc;
+  color: var(--muted);
+  text-decoration: none;
+}
+.frame-gallery__item img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  background: #edf2f8;
+}
+.frame-gallery__item span {
+  display: block;
+  padding: 6px 4px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.frame-gallery__item:hover { border-color: var(--brand); color: var(--brand); }
+.frame-thumb {
+  display: block;
+  width: 96px;
+  height: 72px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #edf2f8;
+}
 .profile-card {
   display: flex; align-items: center; gap: 12px;
   padding: 14px; margin: 4px 0 18px;

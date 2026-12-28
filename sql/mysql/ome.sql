@@ -196,9 +196,12 @@ DROP TABLE IF EXISTS `ome_media_asset`;
 CREATE TABLE `ome_media_asset` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
   `session_id` bigint NOT NULL COMMENT '会话编号',
+  `candidate_id` bigint NULL DEFAULT NULL COMMENT '视觉会话候选编号（vision_frame 使用）',
+  `frame_index` int NULL DEFAULT NULL COMMENT '抽帧序号 1-5（vision_frame 使用）',
   `device_id` bigint NOT NULL COMMENT '设备编号',
-  `media_type` varchar(32) NOT NULL COMMENT 'event_clip / keyframe / package_photo',
+  `media_type` varchar(32) NOT NULL COMMENT 'event_clip / keyframe / package_photo / vision_frame',
   `oss_key` varchar(512) NOT NULL COMMENT '对象存储路径',
+  `url` varchar(512) NULL DEFAULT NULL COMMENT '可访问地址（FileService 返回）',
   `mime` varchar(64) NULL DEFAULT NULL COMMENT 'MIME',
   `duration_ms` int NULL DEFAULT NULL COMMENT '时长毫秒',
   `size` bigint NULL DEFAULT NULL COMMENT '字节大小',
