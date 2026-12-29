@@ -10,6 +10,7 @@ import cn.iocoder.yudao.module.ome.dal.mysql.observation.OmeObservationMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.session.OmeFridgeSessionMapper;
 import cn.iocoder.yudao.module.ome.enums.OmeSessionStatusEnum;
 import cn.iocoder.yudao.module.ome.service.admin.OmeOpsSettingService;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceSettingService;
 import cn.iocoder.yudao.module.ome.service.ops.OmeQuotaService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -31,6 +32,8 @@ public class OmeVisionPipelineServiceImpl implements OmeVisionPipelineService {
     @Resource
     private OmeOpsSettingService opsSettingService;
     @Resource
+    private OmeDeviceSettingService deviceSettingService;
+    @Resource
     private OmeQuotaService quotaService;
     @Resource
     private FileService fileService;
@@ -40,6 +43,14 @@ public class OmeVisionPipelineServiceImpl implements OmeVisionPipelineService {
     public void processSession(Long sessionId) {
         OmeFridgeSessionDO session = sessionMapper.selectById(sessionId);
         if (session == null) {
+            return;
+        }
+        if (!deviceSettingService.isImageConsentEnabled(session.getDeviceId())) {
+            OmeFridgeSessionDO update = new OmeFridgeSessionDO();
+            update.setId(sessionId);
+            update.setStatus(OmeSessionStatusEnum.FAILED.getStatus());
+            update.setFailReason("已关闭开关门时识别食材，跳过识别");
+            sessionMapper.updateById(update);
             return;
         }
         List<OmeMediaAssetDO> assets = mediaAssetMapper.selectListBySessionId(sessionId);

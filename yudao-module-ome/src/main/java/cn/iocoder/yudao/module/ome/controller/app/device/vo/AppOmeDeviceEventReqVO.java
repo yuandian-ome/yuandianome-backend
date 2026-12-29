@@ -44,4 +44,16 @@ public class AppOmeDeviceEventReqVO {
 
     @Schema(description = "信号强度")
     private Integer signal;
+
+    @Schema(description = "存储余量百分比（0-100）")
+    private Integer storagePct;
+
+    @Schema(description = "摄像头状态：normal / dirty / abnormal / unknown")
+    private String cameraStatus;
+
+    @Schema(description = "麦克风状态：normal / abnormal / unknown")
+    private String micStatus;
+
+    @Schema(description = "扬声器状态：normal / abnormal / unknown")
+    private String speakerStatus;
 }

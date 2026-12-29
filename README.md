@@ -113,6 +113,8 @@ mvn clean install "-Dmaven.test.skip=true"
 - `POST /app-api/member/auth/login` 手机号 + 密码
 - `POST /app-api/member/auth/sms-login` 短信登录
 - `POST /app-api/member/auth/weixin-mini-app-login` 微信小程序登录
+  - 本地调试（`local` profile）约定：`loginCode=devtools-admin` 时直接登录自动创建的 `admin` 调试会员（`19900001000`），可通过 `ome.debug.admin-login.*` 配置，生产环境默认关闭
+  - 本地调试（`local` profile）模拟设备保活：`ome.debug.mock-device-online.enabled=true` 时，心跳巡检任务会对序列号以 `Ome-DEV-` 开头的已绑定模拟设备自动续期心跳，使其保持在线；生产环境默认关闭
 
 家庭与设备：
 
@@ -147,9 +149,8 @@ mvn clean install "-Dmaven.test.skip=true"
 
 场景与商业化：
 
-- `GET /app-api/ome/care/summary`
 - `GET /app-api/ome/alerts`
-- `GET /app-api/ome/reports/weekly`
+- `GET /app-api/ome/reports?period=week|month|year` 饮食报告（周/月/年）
 - `GET /app-api/ome/subscription`
 
 ## 后续可按需迁移的芋道模块

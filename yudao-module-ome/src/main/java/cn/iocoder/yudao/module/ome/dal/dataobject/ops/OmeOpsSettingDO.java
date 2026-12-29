@@ -20,8 +20,6 @@ public class OmeOpsSettingDO extends TenantBaseDO {
     private Long id;
     private Boolean doorAlert;
     private Boolean powerAlert;
-    private Boolean lensAlert;
     private Boolean nightQuiet;
     private Boolean clipDelete;
-    private Boolean careSignalOnly;
 }

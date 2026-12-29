@@ -87,7 +87,8 @@ public class OmeFridgeSessionServiceImpl implements OmeFridgeSessionService {
             shadowService.markOffline(device.getId());
         } else {
             shadowService.markHeartbeat(device.getId(), doorState, reqVO.getPower(), reqVO.getBattery(), null,
-                    reqVO.getSignal());
+                    reqVO.getSignal(), reqVO.getTofCm(), reqVO.getFirmware(),
+                    reqVO.getStoragePct(), reqVO.getCameraStatus(), reqVO.getMicStatus(), reqVO.getSpeakerStatus());
         }
         eventPublisher.publish(OmeEventTopicConstants.DEVICE_EVENT, reqVO.getEventId(), Map.of(
                 "deviceId", device.getId(),
@@ -219,18 +220,8 @@ public class OmeFridgeSessionServiceImpl implements OmeFridgeSessionService {
         sessionMapper.updateById(update);
         session.setClosedAt(closedAt);
         session.setStatus(update.getStatus());
-        // 忘关门提醒：若关门时本次开启已达到阈值且之前未告警，补一条超时告警记录
-        if (opsSettingService.isDoorAlertEnabled() && session.getOpenedAt() != null) {
-            long seconds = Duration.between(session.getOpenedAt(), closedAt).getSeconds();
-            if (seconds >= DOOR_OPEN_TIMEOUT_SECONDS) {
-                Map<String, Object> payload = new LinkedHashMap<>();
-                payload.put("sessionNo", StrUtil.blankToDefault(session.getSessionNo(), ""));
-                payload.put("openSeconds", seconds);
-                alertService.raiseAlert(device.getHomeId(), device.getId(), "door_open_timeout", "warn",
-                        "本次冷藏门开启 " + seconds + " 秒，超过 " + DOOR_OPEN_TIMEOUT_SECONDS + " 秒未关门阈值",
-                        payload);
-            }
-        }
+        // 门已关闭，自动关闭本次未处理的忘关门告警（与停电恢复自动关闭一致）
+        alertService.closeOpenAlerts(device.getId(), "door_open_timeout");
         visionPipelineService.processSession(session.getId());
         return sessionMapper.selectById(session.getId());
     }

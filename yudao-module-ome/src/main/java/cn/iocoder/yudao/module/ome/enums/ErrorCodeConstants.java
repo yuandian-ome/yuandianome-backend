@@ -20,6 +20,7 @@ public interface ErrorCodeConstants {
     ErrorCode DEVICE_SN_EXISTS = new ErrorCode(1_020_001_004, "设备序列号已存在");
     ErrorCode DEVICE_RELEASED = new ErrorCode(1_020_001_005, "设备已解绑，请重新配网");
     ErrorCode DEVICE_SN_ALREADY_BOUND = new ErrorCode(1_020_001_006, "该设备已绑定，请先解绑后再添加");
+    ErrorCode DEVICE_SETTING_BROADCAST_INVALID = new ErrorCode(1_020_001_007, "播报模式不合法");
 
     ErrorCode FRIDGE_MODEL_NOT_EXISTS = new ErrorCode(1_020_002_001, "冰箱型号不存在");
 

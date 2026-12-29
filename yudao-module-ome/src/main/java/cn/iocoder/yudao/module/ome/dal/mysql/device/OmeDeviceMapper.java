@@ -45,4 +45,13 @@ public interface OmeDeviceMapper extends BaseMapperX<OmeDeviceDO> {
                 .eq(OmeDeviceDO::getStatus, "bound"));
     }
 
+    /**
+     * 查询已绑定且序列号以指定前缀开头的设备（用于调试环境模拟设备保活）
+     */
+    default List<OmeDeviceDO> selectBoundListBySnPrefix(String snPrefix) {
+        return selectList(new LambdaQueryWrapperX<OmeDeviceDO>()
+                .likeRightIfPresent(OmeDeviceDO::getSn, snPrefix)
+                .eq(OmeDeviceDO::getStatus, "bound"));
+    }
+
 }

@@ -23,8 +23,8 @@ public class OmeOpsSettingServiceImpl implements OmeOpsSettingService {
             return list.get(0);
         }
         OmeOpsSettingDO setting = OmeOpsSettingDO.builder()
-                .doorAlert(true).powerAlert(true).lensAlert(true)
-                .nightQuiet(true).clipDelete(true).careSignalOnly(true)
+                .doorAlert(true).powerAlert(true)
+                .nightQuiet(true).clipDelete(true)
                 .build();
         opsSettingMapper.insert(setting);
         return setting;
@@ -36,10 +36,8 @@ public class OmeOpsSettingServiceImpl implements OmeOpsSettingService {
         return switch (key) {
             case "doorAlert" -> Boolean.TRUE.equals(setting.getDoorAlert());
             case "powerAlert" -> Boolean.TRUE.equals(setting.getPowerAlert());
-            case "lensAlert" -> Boolean.TRUE.equals(setting.getLensAlert());
             case "nightQuiet" -> Boolean.TRUE.equals(setting.getNightQuiet());
             case "clipDelete" -> Boolean.TRUE.equals(setting.getClipDelete());
-            case "careSignalOnly" -> Boolean.TRUE.equals(setting.getCareSignalOnly());
             default -> throw new IllegalArgumentException("未知设置项");
         };
     }
@@ -53,10 +51,8 @@ public class OmeOpsSettingServiceImpl implements OmeOpsSettingService {
         switch (key) {
             case "doorAlert" -> update.setDoorAlert(enabled);
             case "powerAlert" -> update.setPowerAlert(enabled);
-            case "lensAlert" -> update.setLensAlert(enabled);
             case "nightQuiet" -> update.setNightQuiet(enabled);
             case "clipDelete" -> update.setClipDelete(enabled);
-            case "careSignalOnly" -> update.setCareSignalOnly(enabled);
             default -> throw new IllegalArgumentException("未知设置项");
         }
         opsSettingMapper.updateById(update);
@@ -73,11 +69,6 @@ public class OmeOpsSettingServiceImpl implements OmeOpsSettingService {
     }
 
     @Override
-    public boolean isLensAlertEnabled() {
-        return Boolean.TRUE.equals(getSetting().getLensAlert());
-    }
-
-    @Override
     public boolean isNightQuietEnabled() {
         return Boolean.TRUE.equals(getSetting().getNightQuiet());
     }
@@ -85,11 +76,6 @@ public class OmeOpsSettingServiceImpl implements OmeOpsSettingService {
     @Override
     public boolean isClipDeleteEnabled() {
         return Boolean.TRUE.equals(getSetting().getClipDelete());
-    }
-
-    @Override
-    public boolean isCareSignalOnlyEnabled() {
-        return Boolean.TRUE.equals(getSetting().getCareSignalOnly());
     }
 
     @Override

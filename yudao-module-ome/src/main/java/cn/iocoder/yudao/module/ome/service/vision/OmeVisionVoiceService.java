@@ -10,6 +10,7 @@ import cn.iocoder.yudao.module.ome.dal.mysql.session.OmeFridgeSessionMapper;
 import cn.iocoder.yudao.module.ome.enums.OmeSessionStatusEnum;
 import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
 import cn.iocoder.yudao.module.ome.service.clarify.OmeClarificationService;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceSettingService;
 import cn.iocoder.yudao.module.ome.service.inventory.OmeInventoryBeliefService;
 import com.alibaba.dashscope.audio.omni.OmniRealtimeAudioFormat;
 import com.alibaba.dashscope.audio.omni.OmniRealtimeCallback;
@@ -106,6 +107,8 @@ public class OmeVisionVoiceService {
     private OmeClarificationService clarificationService;
     @org.springframework.beans.factory.annotation.Autowired
     private OmeProperties omeProperties;
+    @org.springframework.beans.factory.annotation.Autowired
+    private OmeDeviceSettingService deviceSettingService;
 
     private final Gson gson = new Gson();
     private final ConcurrentHashMap<String, LiveVoice> liveBySessionNo = new ConcurrentHashMap<>();
@@ -130,6 +133,9 @@ public class OmeVisionVoiceService {
         }
         if (!session.getDeviceId().equals(device.getId())) {
             throw new IllegalArgumentException("voice session not found for this device");
+        }
+        if (!deviceSettingService.isImageConsentEnabled(device.getId())) {
+            throw new IllegalStateException("已关闭开关门时识别食材，无法开始识别");
         }
         if (!OmeSessionStatusEnum.CAPTURING.getStatus().equals(session.getStatus())) {
             throw new IllegalStateException("session is not CAPTURING: " + session.getStatus());
@@ -269,6 +275,10 @@ public class OmeVisionVoiceService {
     public void observe(LiveVoice live, List<String> frames, String inputActionHint) {
         synchronized (live.lock) {
             if (live.ended) return;
+            if (!deviceSettingService.isImageConsentEnabled(live.device.getId())) {
+                sendError(live, "已关闭开关门时识别食材，无法识别画面");
+                return;
+            }
             if (live.awaiting != null) {
                 sendError(live, "还有待回答的问题，请先回答或 /vision/answer 后再发送下一帧");
                 return;
@@ -326,7 +336,10 @@ public class OmeVisionVoiceService {
                 c.state = "awaiting_confirmation";
                 c.question = makeQuestion(result);
                 live.candidates.add(c);
-                live.awaiting = c;
+                boolean voiceConsent = deviceSettingService.isVoiceConsentEnabled(live.device.getId());
+                if (voiceConsent) {
+                    live.awaiting = c;
+                }
                 Map<String, Object> toolOut = new LinkedHashMap<>(result);
                 toolOut.put("question", c.question);
                 toolOut.put("clarification_id", c.id);
@@ -340,6 +353,11 @@ public class OmeVisionVoiceService {
                 awaitTurn(live, FOLLOW_UP_QUESTION + c.question,
                         Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
                 sendSpeakDone(live, "question", c.id);
+                if (!voiceConsent) {
+                    // 未授权语音上云解析：不等待、也不解析用户录音，候选保持待确认由 App 端确认
+                    sendJson(live, obj("type", "answer_done", "candidateId", c.id,
+                            "status", "voice_consent_off"));
+                }
             } catch (Exception ex) {
                 log.warn("[voice.observe][session {}] failed", live.session.getId(), ex);
                 sendError(live, "observe failed: " + rootMessage(ex));
@@ -351,6 +369,10 @@ public class OmeVisionVoiceService {
     public void observeVideo(LiveVoice live, String videoBase64, String inputActionHint) {
         synchronized (live.lock) {
             if (live.ended) return;
+            if (!deviceSettingService.isImageConsentEnabled(live.device.getId())) {
+                sendError(live, "已关闭开关门时识别食材，无法识别画面");
+                return;
+            }
             if (live.awaiting != null) {
                 sendError(live, "还有待回答的问题，请先回答或 /vision/answer 后再发送下一帧");
                 return;
@@ -424,6 +446,10 @@ public class OmeVisionVoiceService {
     public void audio(LiveVoice live, String base64Pcm) {
         synchronized (live.lock) {
             if (live.ended) return;
+            if (!deviceSettingService.isVoiceConsentEnabled(live.device.getId())) {
+                sendError(live, "已关闭语音上云解析，无法解析录音");
+                return;
+            }
             if (live.awaiting == null) {
                 sendError(live, "当前没有待回答的问题");
                 return;
@@ -437,6 +463,10 @@ public class OmeVisionVoiceService {
     public void audioBytes(LiveVoice live, byte[] pcm) {
         synchronized (live.lock) {
             if (live.ended) return;
+            if (!deviceSettingService.isVoiceConsentEnabled(live.device.getId())) {
+                sendError(live, "已关闭语音上云解析，无法解析录音");
+                return;
+            }
             if (live.awaiting == null) {
                 sendError(live, "当前没有待回答的问题");
                 return;
@@ -479,6 +509,10 @@ public class OmeVisionVoiceService {
     public void audioEnd(LiveVoice live) {
         synchronized (live.lock) {
             if (live.ended || live.awaiting == null) return;
+            if (!deviceSettingService.isVoiceConsentEnabled(live.device.getId())) {
+                sendError(live, "已关闭语音上云解析，无法解析录音");
+                return;
+            }
             if (!live.receivedAudio) {
                 sendError(live, "没有收到音频，请先发送 type=audio 的 PCM 数据");
                 return;
@@ -496,7 +530,12 @@ public class OmeVisionVoiceService {
 
     public void textAnswer(LiveVoice live, String text) {
         synchronized (live.lock) {
-            if (live.ended || live.awaiting == null) {
+            if (live.ended) return;
+            if (!deviceSettingService.isVoiceConsentEnabled(live.device.getId())) {
+                sendError(live, "已关闭语音上云解析，无法解析回答");
+                return;
+            }
+            if (live.awaiting == null) {
                 sendError(live, "当前没有待回答的问题");
                 return;
             }

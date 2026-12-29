@@ -15,4 +15,12 @@ public interface OmeReportMapper extends BaseMapperX<OmeReportDO> {
                 .orderByDesc(OmeReportDO::getId)
                 .last("LIMIT 1"));
     }
+
+    default OmeReportDO selectByHomeIdAndTypeAndPeriod(Long homeId, String type, String period) {
+        return selectOne(new LambdaQueryWrapperX<OmeReportDO>()
+                .eq(OmeReportDO::getHomeId, homeId)
+                .eq(OmeReportDO::getType, type)
+                .eq(OmeReportDO::getPeriod, period)
+                .last("LIMIT 1"));
+    }
 }

@@ -24,7 +24,7 @@ public final class SubscriptionPlanCatalog {
         ALL_FEATURES.put("care", "亲情守护");
         ALL_FEATURES.put("alert", "异常告警");
         ALL_FEATURES.put("expiry", "临期提醒");
-        ALL_FEATURES.put("report", "周报月报");
+        ALL_FEATURES.put("report", "饮食报告");
     }
 
     private SubscriptionPlanCatalog() {

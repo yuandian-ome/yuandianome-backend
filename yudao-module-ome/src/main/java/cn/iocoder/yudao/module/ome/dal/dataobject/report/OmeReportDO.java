@@ -22,7 +22,7 @@ public class OmeReportDO extends TenantBaseDO {
     private Long id;
     private Long homeId;
     private String period;
-    /** weekly / monthly */
+    /** weekly / monthly / yearly */
     private String type;
     private String payloadJson;
     private LocalDateTime generatedAt;

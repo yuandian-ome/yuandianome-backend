@@ -9,15 +9,19 @@ import cn.iocoder.yudao.module.ome.controller.app.device.vo.AppOmeDeviceEventReq
 import cn.iocoder.yudao.module.ome.controller.app.device.vo.AppOmeDeviceSaveReqVO;
 import cn.iocoder.yudao.module.ome.controller.app.device.vo.AppOmeDeviceSettingSaveReqVO;
 import cn.iocoder.yudao.module.ome.controller.app.device.vo.AppOmeInstallCheckReqVO;
+import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceSettingDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceReleaseDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceShadowDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeInstallCheckDO;
-import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceSettingMapper;
+import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceMapper;
 import cn.iocoder.yudao.module.ome.dal.dataobject.session.OmeFridgeSessionDO;
 import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceDisplayUtils;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceService;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceReleaseService;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceDiagnosticsService;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceSettingService;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceShadowService;
 import cn.iocoder.yudao.module.ome.service.session.OmeFridgeSessionService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -50,11 +54,15 @@ public class AppOmeDeviceController {
     @Resource
     private OmeDeviceShadowService shadowService;
     @Resource
+    private OmeDeviceDiagnosticsService diagnosticsService;
+    @Resource
     private OmeFridgeSessionService sessionService;
     @Resource
     private OmeProperties omeProperties;
     @Resource
-    private OmeDeviceSettingMapper deviceSettingMapper;
+    private OmeDeviceSettingService deviceSettingService;
+    @Resource
+    private OmeDeviceMapper deviceMapper;
     @Resource
     private OmeDeviceReleaseService deviceReleaseService;
 
@@ -97,72 +105,40 @@ public class AppOmeDeviceController {
     @Operation(summary = "获得设备功能设置")
     public CommonResult<OmeDeviceSettingDO> getSetting(@RequestParam("deviceId") Long deviceId) {
         deviceService.validateDeviceAccess(getLoginUserId(), deviceId);
-        OmeDeviceSettingDO setting = deviceSettingMapper.selectByDeviceId(deviceId);
-        if (setting == null) {
-            setting = OmeDeviceSettingDO.builder()
-                    .deviceId(deviceId)
-                    .broadcast("expiry")
-                    .nightMute(true)
-                    .alertDoor(true)
-                    .alertPower(true)
-                    .alertAbnormal(true)
-                    .imageConsent(true)
-                    .voiceConsent(false)
-                    .roommateAck(false)
-                    .build();
-        }
-        return success(setting);
+        return success(deviceSettingService.getEffectiveSetting(deviceId));
     }
 
     @PutMapping("/device/setting")
     @Operation(summary = "更新设备功能设置")
     public CommonResult<Boolean> updateSetting(@Valid @RequestBody AppOmeDeviceSettingSaveReqVO reqVO) {
         deviceService.validateDeviceAccess(getLoginUserId(), reqVO.getDeviceId());
-        OmeDeviceSettingDO exists = deviceSettingMapper.selectByDeviceId(reqVO.getDeviceId());
-        OmeDeviceSettingDO save = OmeDeviceSettingDO.builder()
-                .deviceId(reqVO.getDeviceId())
-                .broadcast(reqVO.getBroadcast())
-                .nightMute(reqVO.getNightMute())
-                .alertDoor(reqVO.getAlertDoor())
-                .alertPower(reqVO.getAlertPower())
-                .alertAbnormal(reqVO.getAlertAbnormal())
-                .imageConsent(reqVO.getImageConsent())
-                .voiceConsent(reqVO.getVoiceConsent())
-                .roommateAck(reqVO.getRoommateAck())
-                .build();
-        if (exists == null) {
-            // 首次保存时，未传字段按默认值落库，避免非空列报错
-            if (save.getBroadcast() == null) save.setBroadcast("expiry");
-            if (save.getNightMute() == null) save.setNightMute(true);
-            if (save.getAlertDoor() == null) save.setAlertDoor(true);
-            if (save.getAlertPower() == null) save.setAlertPower(true);
-            if (save.getAlertAbnormal() == null) save.setAlertAbnormal(true);
-            if (save.getImageConsent() == null) save.setImageConsent(true);
-            if (save.getVoiceConsent() == null) save.setVoiceConsent(false);
-            if (save.getRoommateAck() == null) save.setRoommateAck(false);
-            deviceSettingMapper.insert(save);
-        } else {
-            save.setId(exists.getId());
-            deviceSettingMapper.updateById(save);
-        }
+        deviceSettingService.updateSetting(reqVO.getDeviceId(), reqVO);
         return success(true);
     }
 
     @GetMapping("/devices/{id}/shadow")
-    @Operation(summary = "设备影子：门/在线/供电/安装")
+    @Operation(summary = "设备影子与诊断快照：在线/门/供电/安装/网络")
     public CommonResult<Map<String, Object>> getShadow(@PathVariable("id") Long id) {
         OmeDeviceShadowDO shadow = shadowService.getShadow(getLoginUserId(), id);
+        OmeDeviceDO device = deviceMapper.selectById(id);
         // 状态列存标准英文枚举，对外返回时派生中文展示字段，兼容旧版小程序
-        Map<String, Object> row = new java.util.LinkedHashMap<>();
+        Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", shadow.getId());
         row.put("deviceId", shadow.getDeviceId());
-        row.put("online", shadow.getOnline());
+        row.put("online", shadowService.isOnline(device, shadow));
         row.put("doorState", shadow.getDoorState());
         row.put("installStatus", shadow.getInstallStatus());
-        row.put("installLabel", displayInstall(shadow.getInstallStatus()));
+        row.put("installLabel", OmeDeviceDisplayUtils.install(shadow.getInstallStatus()));
         row.put("powerSource", shadow.getPowerSource());
         row.put("battery", shadow.getBattery());
+        long heartbeatAgeSeconds = shadowService.heartbeatAgeSeconds(shadow);
         row.put("lastHeartbeatAt", shadow.getLastHeartbeatAt());
+        row.put("heartbeatAgeSeconds", heartbeatAgeSeconds >= 0 ? heartbeatAgeSeconds : null);
+        row.put("heartbeatTimeoutSeconds", shadowService.heartbeatTimeoutSeconds());
+        row.put("wifiSsid", device == null ? null : device.getWifiSsid());
+        row.put("provisionStatus", device == null ? null : device.getProvisionStatus());
+        row.put("firmware", device == null ? null : device.getFirmware());
+        row.put("sn", device == null ? null : device.getSn());
         row.put("lastSessionId", shadow.getLastSessionId());
         row.put("desiredJson", shadow.getDesiredJson());
         row.put("reportedJson", shadow.getReportedJson());
@@ -170,43 +146,25 @@ public class AppOmeDeviceController {
         row.put("tofCm", shadow.getTofCm());
         row.put("storagePct", shadow.getStoragePct());
         row.put("wifiRssi", shadow.getWifiRssi());
-        row.put("lensStatus", shadow.getLensStatus());
         row.put("cameraStatusCode", shadow.getCameraStatus());
         row.put("micStatusCode", shadow.getMicStatus());
         row.put("speakerStatusCode", shadow.getSpeakerStatus());
-        row.put("cameraStatus", displayQuality(shadow.getCameraStatus()));
-        row.put("micStatus", displayQuality(shadow.getMicStatus()));
-        row.put("speakerStatus", displayQuality(shadow.getSpeakerStatus()));
+        row.put("cameraStatus", OmeDeviceDisplayUtils.quality(shadow.getCameraStatus()));
+        row.put("micStatus", OmeDeviceDisplayUtils.quality(shadow.getMicStatus()));
+        row.put("speakerStatus", OmeDeviceDisplayUtils.quality(shadow.getSpeakerStatus()));
         return success(row);
     }
 
-    private String displayInstall(String status) {
-        if ("ok".equals(status)) {
-            return "已通过";
-        }
-        if ("fail".equals(status)) {
-            return "未通过";
-        }
-        if ("pending".equals(status)) {
-            return "待检测";
-        }
-        return "需复检";
+    @PostMapping("/devices/{id}/self-check")
+    @Operation(summary = "运行设备智能检测")
+    public CommonResult<Map<String, Object>> selfCheck(@PathVariable("id") Long id) {
+        return success(diagnosticsService.selfCheck(getLoginUserId(), id));
     }
 
-    private String displayQuality(String code) {
-        if ("normal".equals(code)) {
-            return "正常";
-        }
-        if ("dirty".equals(code)) {
-            return "轻微油污";
-        }
-        if ("abnormal".equals(code)) {
-            return "异常";
-        }
-        if ("unknown".equals(code)) {
-            return "未知";
-        }
-        return code == null ? "未知" : code;
+    @GetMapping("/devices/{id}/self-check")
+    @Operation(summary = "最近一次设备智能检测结果")
+    public CommonResult<Map<String, Object>> latestSelfCheck(@PathVariable("id") Long id) {
+        return success(diagnosticsService.latestSelfCheck(getLoginUserId(), id));
     }
 
     @PostMapping("/devices/{id}/install-check")
@@ -240,7 +198,19 @@ public class AppOmeDeviceController {
             throw exception(DEVICE_INGEST_UNAUTHORIZED);
         }
         try {
-            return success(sessionService.ingestDeviceEvent(reqVO));
+            OmeFridgeSessionDO session = sessionService.ingestDeviceEvent(reqVO);
+            if (session != null) {
+                return success(session);
+            }
+            // 心跳/断电等非门事件：顺带把最新设备设置回传给设备端，形成设置下发链路
+            OmeDeviceDO device = reqVO.getDeviceId() != null
+                    ? deviceMapper.selectById(reqVO.getDeviceId())
+                    : deviceMapper.selectBoundBySn(reqVO.getDeviceSn() == null ? null : reqVO.getDeviceSn().trim());
+            Map<String, Object> data = new LinkedHashMap<>();
+            if (device != null) {
+                data.put("settings", deviceSettingService.getDeviceFacingSettings(device.getId()));
+            }
+            return success(data);
         } catch (ServiceException ex) {
             if (!DEVICE_RELEASED.getCode().equals(ex.getCode())) {
                 throw ex;

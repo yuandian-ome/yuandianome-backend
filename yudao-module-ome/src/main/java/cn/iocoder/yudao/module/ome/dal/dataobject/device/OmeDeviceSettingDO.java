@@ -20,10 +20,10 @@ public class OmeDeviceSettingDO extends TenantBaseDO {
     private Long id;
     private Long deviceId;
     private String broadcast;
+    private Integer speakerVolume;
     private Boolean nightMute;
     private Boolean alertDoor;
     private Boolean alertPower;
-    private Boolean alertAbnormal;
     private Boolean imageConsent;
     private Boolean voiceConsent;
     private Boolean roommateAck;

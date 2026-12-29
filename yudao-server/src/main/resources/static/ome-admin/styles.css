@@ -274,6 +274,12 @@ button { cursor: pointer; }
   position: absolute; left: 0; right: 0; bottom: 0; background: var(--brand); border-radius: 8px 8px 4px 4px;
 }
 .legend { display: flex; gap: 16px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+.bars-axis { display: flex; gap: 8px; margin-top: 6px; color: var(--muted); font-size: 11px; }
+.bars-axis span { flex: 1; text-align: center; }
+.todo-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.todo-chip { padding: 10px 12px; border-radius: 10px; background: #f6f8fc; }
+.todo-chip span { display: block; color: var(--muted); font-size: 12px; }
+.todo-chip b { display: block; margin-top: 4px; font-size: 18px; }
 
 .query {
   margin-bottom: 12px; padding: 14px 16px;
@@ -464,6 +470,13 @@ td:last-child:has(.action-menu.is-open) { z-index: 15; }
 }
 .kv > div { color: var(--text); font-weight: 500; }
 .kv > :nth-last-child(-n+2) { border-bottom: 0; }
+.setting-group { margin-top: 16px; }
+.setting-group__title {
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
 .drawer .device-hero {
   padding: 14px;
   border: 1px solid var(--line);

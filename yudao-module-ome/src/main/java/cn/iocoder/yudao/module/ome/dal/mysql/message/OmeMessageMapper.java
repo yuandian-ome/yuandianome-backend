@@ -13,6 +13,8 @@ public interface OmeMessageMapper extends BaseMapperX<OmeMessageDO> {
     default List<OmeMessageDO> selectListByUserId(Long userId) {
         return selectList(new LambdaQueryWrapperX<OmeMessageDO>()
                 .eq(OmeMessageDO::getUserId, userId)
+                // 「数据小助手」已下线：历史 assistant 消息不再返回给 App
+                .ne(OmeMessageDO::getType, "assistant")
                 .orderByDesc(OmeMessageDO::getId));
     }
 

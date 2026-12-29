@@ -28,13 +28,9 @@ public interface OmeOpsSettingService {
 
     boolean isPowerAlertEnabled();
 
-    boolean isLensAlertEnabled();
-
     boolean isNightQuietEnabled();
 
     boolean isClipDeleteEnabled();
-
-    boolean isCareSignalOnlyEnabled();
 
     /**
      * 当前是否处于夜间静音时段（22:00 - 次日 07:00）

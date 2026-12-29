@@ -9,13 +9,11 @@ import cn.iocoder.yudao.module.ome.controller.admin.device.vo.OmeDeviceRespVO;
 import cn.iocoder.yudao.module.ome.controller.app.device.vo.AppOmeDeviceSaveReqVO;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceDO;
-import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceSettingDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceShadowDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.fridge.OmeFridgeModelDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.home.OmeHomeDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.session.OmeFridgeSessionDO;
 import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceMapper;
-import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceSettingMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceShadowMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.fridge.OmeFridgeModelMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.home.OmeHomeMapper;
@@ -52,7 +50,7 @@ public class OmeDeviceServiceImpl implements OmeDeviceService {
     @Resource
     private OmeDeviceReleaseService deviceReleaseService;
     @Resource
-    private OmeDeviceSettingMapper deviceSettingMapper;
+    private OmeDeviceSettingService deviceSettingService;
     @Resource
     private OmeDeviceShadowMapper shadowMapper;
     @Resource
@@ -119,7 +117,6 @@ public class OmeDeviceServiceImpl implements OmeDeviceService {
                     .set(OmeDeviceDO::getRoom, room)
                     .set(OmeDeviceDO::getWifiSsid, wifiSsid)
                     .set(OmeDeviceDO::getProvisionStatus, provisionStatus)
-                    .set(OmeDeviceDO::getOnline, false)
                     .set(OmeDeviceDO::getHomeDisplay, true)
                     .set(OmeDeviceDO::getBoundAt, now)
                     .set(OmeDeviceDO::getUnbindAt, null)
@@ -137,7 +134,6 @@ public class OmeDeviceServiceImpl implements OmeDeviceService {
                     .wifiSsid(wifiSsid)
                     .provisionStatus(provisionStatus)
                     .sn(sn)
-                    .online(false)
                     .homeDisplay(true)
                     .boundAt(now)
                     .status("bound")
@@ -150,21 +146,11 @@ public class OmeDeviceServiceImpl implements OmeDeviceService {
             deviceReleaseService.clearRelease(sn);
             // 配网成功带 SN 添加的设备，直接以“刚完成配网”为首次在线心跳；
             // 后续由真实心跳续期，Watchdog 超过阈值没有心跳才会重新置离线。
-            shadowService.markHeartbeat(deviceId, null, "wall_usb", null, null, null);
+            shadowService.markHeartbeat(deviceId, null, "wall_usb", null, null, null, null, null,
+                    null, null, null, null);
         }
-        if (deviceSettingMapper.selectByDeviceId(deviceId) == null) {
-            deviceSettingMapper.insert(OmeDeviceSettingDO.builder()
-                    .deviceId(deviceId)
-                    .broadcast("expiry")
-                    .nightMute(true)
-                    .alertDoor(true)
-                    .alertPower(true)
-                    .alertAbnormal(true)
-                    .imageConsent(true)
-                    .voiceConsent(false)
-                    .roommateAck(false)
-                    .build());
-        }
+        // 创建设备时按统一默认值初始化功能设置（基本功能/播报/提醒/隐私与授权）
+        deviceSettingService.getOrCreateSetting(deviceId);
         return deviceId;
     }
 
@@ -200,17 +186,11 @@ public class OmeDeviceServiceImpl implements OmeDeviceService {
                 .eq(OmeDeviceDO::getId, device.getId())
                 .set(OmeDeviceDO::getStatus, "unbound")
                 .set(OmeDeviceDO::getHomeDisplay, false)
-                .set(OmeDeviceDO::getOnline, false)
                 .set(OmeDeviceDO::getHomeId, null)
                 .set(OmeDeviceDO::getUserId, null)
                 .set(OmeDeviceDO::getUnbindAt, LocalDateTime.now()));
         // 解绑后同步设备影子离线，避免运营后台设备影子仍显示在线
-        OmeDeviceShadowDO shadow = shadowService.getOrCreateShadow(device.getId());
-        OmeDeviceShadowDO shadowUpdate = new OmeDeviceShadowDO();
-        shadowUpdate.setId(shadow.getId());
-        shadowUpdate.setOnline(false);
-        shadowUpdate.setVersion(shadow.getVersion() == null ? 1 : shadow.getVersion() + 1);
-        shadowMapper.updateById(shadowUpdate);
+        shadowService.markOffline(device.getId());
         deviceReleaseService.recordRelease(releasedSn, "user_unbind");
         // 设备与家庭对应：家庭中已没有其他绑定设备时，同步删除该家庭
         List<OmeDeviceDO> remaining = oldHomeId == null ? Collections.emptyList()
@@ -241,18 +221,15 @@ public class OmeDeviceServiceImpl implements OmeDeviceService {
         vo.setCity(home == null ? null : home.getCity());
         // 展示字段由影子、型号、最近会话动态派生，兼容旧版 App / 小程序字段
         OmeDeviceShadowDO shadow = shadowMapper.selectByDeviceId(device.getId());
-        boolean online = shadow != null && shadow.getOnline() != null ? shadow.getOnline()
-                : Boolean.TRUE.equals(device.getOnline());
+        boolean online = shadowService.isOnline(device, shadow);
         vo.setOnline(online);
         if (shadow != null) {
-            vo.setPowerLabel(displayPowerSource(shadow.getPowerSource()));
-            vo.setWifi(displayWifi(shadow.getWifiRssi(), online));
-            vo.setLens(displayLens(shadow.getLensStatus()));
-            vo.setDoorLabel(displayDoorState(shadow.getDoorState()));
+            vo.setPowerLabel(OmeDeviceDisplayUtils.powerSource(shadow.getPowerSource()));
+            vo.setWifi(OmeDeviceDisplayUtils.wifi(shadow.getWifiRssi(), online));
+            vo.setDoorLabel(OmeDeviceDisplayUtils.door(shadow.getDoorState()));
         } else {
             vo.setPowerLabel("USB 常供电");
             vo.setWifi(online ? "良好" : "离线");
-            vo.setLens("洁净");
             vo.setDoorLabel("未知");
         }
         if (device.getModelId() != null) {
@@ -266,58 +243,6 @@ public class OmeDeviceServiceImpl implements OmeDeviceService {
             vo.setLastEventAt(latest.getOpenedAt());
         }
         return vo;
-    }
-
-    private String displayPowerSource(String powerSource) {
-        if ("battery".equals(powerSource)) {
-            return "电池供电";
-        }
-        if ("wall_usb".equals(powerSource)) {
-            return "USB 常供电";
-        }
-        return "USB 常供电";
-    }
-
-    private String displayWifi(Integer rssi, boolean online) {
-        if (!online) {
-            return "离线";
-        }
-        if (rssi == null) {
-            return "良好";
-        }
-        if (rssi >= -60) {
-            return "良好";
-        }
-        if (rssi >= -75) {
-            return "一般";
-        }
-        return "较差";
-    }
-
-    private String displayLens(String lensStatus) {
-        if (lensStatus == null || lensStatus.isBlank()) {
-            return "未知";
-        }
-        if ("slightly_dirty".equals(lensStatus)) {
-            return "轻微油污";
-        }
-        if ("dirty".equals(lensStatus)) {
-            return "重度污渍";
-        }
-        if ("unknown".equals(lensStatus)) {
-            return "未知";
-        }
-        return "洁净";
-    }
-
-    private String displayDoorState(String doorState) {
-        if ("open".equals(doorState)) {
-            return "开启";
-        }
-        if ("closed".equals(doorState)) {
-            return "已关闭";
-        }
-        return "未知";
     }
 
 }

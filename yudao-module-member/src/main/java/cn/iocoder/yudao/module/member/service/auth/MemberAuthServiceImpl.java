@@ -16,6 +16,7 @@ import cn.iocoder.yudao.module.member.controller.app.auth.vo.AppAuthSmsSendReqVO
 import cn.iocoder.yudao.module.member.controller.app.auth.vo.AppAuthSmsValidateReqVO;
 import cn.iocoder.yudao.module.member.controller.app.auth.vo.AppAuthSocialLoginReqVO;
 import cn.iocoder.yudao.module.member.controller.app.auth.vo.AppAuthWeixinMiniAppLoginReqVO;
+import cn.iocoder.yudao.module.member.controller.app.user.vo.AppMemberUserUpdateReqVO;
 import cn.iocoder.yudao.module.member.convert.auth.AuthConvert;
 import cn.iocoder.yudao.module.member.dal.dataobject.user.MemberUserDO;
 import cn.iocoder.yudao.module.member.service.user.MemberUserService;
@@ -38,6 +39,7 @@ import cn.iocoder.yudao.module.system.enums.social.SocialTypeEnum;
 import jakarta.annotation.Resource;
 import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -68,6 +70,20 @@ public class MemberAuthServiceImpl implements MemberAuthService {
     private SocialClientApi socialClientApi;
     @Resource
     private OAuth2TokenCommonApi oauth2TokenApi;
+
+    // ========== 调试专用：微信开发者工具微信登录映射固定 admin 会员账号 ==========
+
+    @Value("${ome.debug.admin-login.enabled:false}")
+    private boolean debugAdminLoginEnabled;
+
+    @Value("${ome.debug.admin-login.login-code:}")
+    private String debugAdminLoginCode;
+
+    @Value("${ome.debug.admin-login.mobile:19900001000}")
+    private String debugAdminLoginMobile;
+
+    @Value("${ome.debug.admin-login.nickname:admin}")
+    private String debugAdminLoginNickname;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -167,6 +183,13 @@ public class MemberAuthServiceImpl implements MemberAuthService {
     public AppAuthLoginRespVO weixinMiniAppLogin(AppAuthWeixinMiniAppLoginReqVO reqVO) {
         String state = StrUtil.blankToDefault(reqVO.getState(), "default");
 
+        // 调试阶段：微信开发者工具无法完成真实 wx.login 换取 openid，
+        // 允许使用约定的调试登录码直接登录固定 admin 会员账号（仅 ome.debug.admin-login.enabled=true 时生效）。
+        if (debugAdminLoginEnabled && StrUtil.isNotBlank(debugAdminLoginCode)
+                && debugAdminLoginCode.equals(reqVO.getLoginCode())) {
+            return debugAdminLogin(getClientIP());
+        }
+
         // 情况一：传入了手机号 code，使用「手机号快速验证 + 绑定微信」登录
         if (StrUtil.isNotBlank(reqVO.getPhoneCode())) {
             // 获得对应的手机号信息
@@ -217,6 +240,33 @@ public class MemberAuthServiceImpl implements MemberAuthService {
 
         // 创建 Token 令牌，记录登录日志
         return createTokenAfterLoginSuccess(user, user.getMobile(), LoginLogTypeEnum.LOGIN_SOCIAL, socialUser.getOpenid());
+    }
+
+    /**
+     * 调试阶段微信登录：获取或创建固定 admin 会员账号并签发登录令牌
+     */
+    private AppAuthLoginRespVO debugAdminLogin(String userIp) {
+        String mobile = StrUtil.blankToDefault(debugAdminLoginMobile, "19900001000");
+        String nickname = StrUtil.blankToDefault(debugAdminLoginNickname, "admin");
+        // 写入日志便于确认当前命中的是调试登录分支
+        log.info("[debugAdminLogin][微信模拟登录，使用调试 admin 账号 mobile={}]", mobile);
+        MemberUserDO user = userService.getUserByMobile(mobile);
+        if (user == null) {
+            user = userService.createUserIfAbsent(mobile, userIp,
+                    TerminalEnum.WECHAT_MINI_PROGRAM.getTerminal());
+        }
+        if (user == null) {
+            throw exception(USER_NOT_EXISTS);
+        }
+        // 首次创建时昵称会被随机生成，这里统一收敛为 admin
+        if (!nickname.equals(user.getNickname())) {
+            AppMemberUserUpdateReqVO updateReqVO = new AppMemberUserUpdateReqVO();
+            updateReqVO.setNickname(nickname);
+            userService.updateUser(user.getId(), updateReqVO);
+            user.setNickname(nickname);
+        }
+        validateUserStatus(user, mobile, LoginLogTypeEnum.LOGIN_SOCIAL);
+        return createTokenAfterLoginSuccess(user, mobile, LoginLogTypeEnum.LOGIN_SOCIAL, "debug-admin");
     }
 
     /**

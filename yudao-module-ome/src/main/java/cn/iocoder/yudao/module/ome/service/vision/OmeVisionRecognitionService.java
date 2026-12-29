@@ -70,6 +70,25 @@ public class OmeVisionRecognitionService {
     public static final String TRIGGER_INSTRUCTION_SINGLE = """
             [动作拼图] 这是一张拼图：从左到右按时间顺序，编号 1–5，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
 
+    public static final String PHONE_RECOGNITION_INSTRUCTIONS = """
+            你是家庭食材识别助手。用户用手机拍摄了一段短视频，程序从视频中均匀抽取最多 5 帧，从左到右按时间顺序拼成一张横向拼图（编号 1–5）。
+            请识别拼图中看到的主要食材或食品，并调用 record_phone_recognition 工具返回结果：
+            - items：识别到的食材列表，每项为字符串，有明确数量时写成如“鸡蛋 2个”“牛奶 1盒”，多项分别列出；
+            - summary：用一句简洁自然的中文总结看到的食材，例如“识别到鸡蛋 2 个、牛奶 1 盒”；
+            - has_food：画面里确实有食材或食品时为 true；完全没有食材或食品时为 false，items 留空，并在 summary 里简短说明没看到什么。
+            只识别画面里看得出来的内容，不要编造。不要输出语音，只调用工具。""";
+
+    public static final String PHONE_LIVE_INSTRUCTIONS = """
+            你是家庭食材实时识别助手。你正在通过手机摄像头连续观察画面，每次会收到一张当前画面（JPEG）。
+            请识别当前画面里可见的主要食材或食品，并调用 record_phone_recognition 工具返回结果：
+            - items：当前画面识别到的食材列表，每项为字符串，有明确数量时写成如“鸡蛋 2个”“牛奶 1盒”，多项分别列出；
+            - summary：用一句简洁自然的中文总结，例如“识别到鸡蛋 2 个、牛奶 1 盒”；
+            - has_food：画面里确实有食材或食品时为 true；没有看到食材或食品时为 false，items 留空，并在 summary 里简短说明没看到什么。
+            只识别当前画面里看得出来的内容，不要根据上一帧猜测或编造。不要输出语音，只调用工具。""";
+
+    private static final String LIVE_TRIGGER_INSTRUCTION =
+            "这是当前手机摄像头画面，请识别其中的食材并调用 record_phone_recognition。";
+
     public static final Map<String, String> ACTION_HINT_INSTRUCTIONS = Map.of(
             "put_in", "【方向判定】物体在画面中从左往右移动 → 本次为 put_in（放入）。record_food_event 的 action 必须填 put_in。",
             "take_out", "【方向判定】物体在画面中从右往左移动 → 本次为 take_out（拿出）。record_food_event 的 action 必须填 take_out。");
@@ -116,6 +135,412 @@ public class OmeVisionRecognitionService {
             return out;
         }
         return recognizeWithQwen(sheet, hint, direction.dx);
+    }
+
+    /**
+     * Phone-side recognition: a short video is sampled into up to five frames
+     * and Qwen identifies the visible food items without requiring an
+     * in/out direction.
+     */
+    public Map<String, Object> recognizePhoneVideo(List<String> frames) {
+        List<String> normalized = new ArrayList<>();
+        if (frames != null) {
+            for (String f : frames) {
+                if (f != null && !f.isBlank()) {
+                    normalized.add(stripDataUrl(f));
+                }
+            }
+        }
+        if (normalized.isEmpty()) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("status", "error");
+            out.put("message", "视频中没有可识别的画面");
+            return out;
+        }
+        String sheet;
+        try {
+            sheet = makeContactSheet(normalized);
+        } catch (Exception ex) {
+            log.warn("[phoneRecognize] contact sheet skipped", ex);
+            sheet = normalized.get(0);
+        }
+        return phoneRecognizeWithQwen(sheet);
+    }
+
+    private Map<String, Object> phoneRecognizeWithQwen(String sheet) {
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new IllegalStateException("DASHSCOPE_API_KEY is not configured");
+        }
+        VisionCallback callback = new VisionCallback();
+        OmniRealtimeConversation conversation = null;
+        try {
+            OmniRealtimeParam param = OmniRealtimeParam.builder()
+                    .model(MODEL)
+                    .apikey(apiKey)
+                    .url(qwenUrl)
+                    .build();
+            conversation = new OmniRealtimeConversation(param, callback);
+            conversation.connect();
+
+            Map<String, Object> extra = new HashMap<>();
+            extra.put("instructions", PHONE_RECOGNITION_INSTRUCTIONS);
+            extra.put("tools", buildPhoneTools());
+            extra.put("temperature", 0.1);
+            extra.put("smooth_output", false);
+            conversation.updateSession(OmniRealtimeConfig.builder()
+                    .modalities(List.of(OmniRealtimeModality.TEXT))
+                    .voice("Tina")
+                    .inputAudioFormat(OmniRealtimeAudioFormat.PCM_16000HZ_MONO_16BIT)
+                    .outputAudioFormat(OmniRealtimeAudioFormat.PCM_24000HZ_MONO_16BIT)
+                    .enableTurnDetection(false)
+                    .parameters(extra)
+                    .build());
+
+            // The Realtime API requires audio before an image.
+            conversation.appendAudio(Base64.getEncoder().encodeToString(new byte[32000]));
+            conversation.appendVideo(sheet);
+            conversation.commit();
+            conversation.createResponse("请识别画面中的食材并调用 record_phone_recognition。",
+                    List.of(OmniRealtimeModality.TEXT));
+
+            if (!callback.done.await(75, TimeUnit.SECONDS)) {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("status", "timeout");
+                out.put("message", "Qwen 75s 内没有响应");
+                return out;
+            }
+            if (callback.error.get() != null) {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("status", "qwen_error");
+                out.put("message", callback.error.get());
+                return out;
+            }
+            Map<String, Object> result = null;
+            for (JsonObject call : callback.calls) {
+                JsonElement nameEl = call.get("name");
+                if (nameEl == null || nameEl.isJsonNull()) continue;
+                String fn = nameEl.getAsString();
+                if (!"record_phone_recognition".equals(fn) && !fn.isBlank()) continue;
+                String argsRaw = call.has("arguments") ? call.get("arguments").getAsString() : "{}";
+                try {
+                    JsonObject args = JsonParser.parseString(argsRaw).getAsJsonObject();
+                    result = normalizePhoneToolResult(args);
+                } catch (Exception ex) {
+                    result = new LinkedHashMap<>();
+                    result.put("status", "error");
+                    result.put("message", "invalid tool args: " + ex.getMessage());
+                }
+            }
+            if (result == null) {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("status", "no_tool_call");
+                out.put("message", "Qwen 没有调用 record_phone_recognition");
+                return out;
+            }
+            return result;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Qwen vision call interrupted", ex);
+        } catch (NoApiKeyException ex) {
+            throw new IllegalStateException("DashScope API key invalid or missing", ex);
+        } catch (RuntimeException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new IllegalStateException("Qwen vision call failed: " + ex.getMessage(), ex);
+        } finally {
+            if (conversation != null) {
+                try {
+                    conversation.close();
+                } catch (Exception ex) {
+                    log.debug("[phoneRecognize] close failed", ex);
+                }
+            }
+        }
+    }
+
+    private Map<String, Object> normalizePhoneToolResult(JsonObject args) {
+        boolean hasFood = args.has("has_food") && args.get("has_food").isJsonPrimitive()
+                && args.get("has_food").getAsJsonPrimitive().isBoolean()
+                && args.get("has_food").getAsBoolean();
+        List<String> items = new ArrayList<>();
+        JsonElement itemsEl = args.get("items");
+        if (itemsEl != null && !itemsEl.isJsonNull()) {
+            if (itemsEl.isJsonArray()) {
+                for (JsonElement e : itemsEl.getAsJsonArray()) {
+                    String item = str(e).trim();
+                    if (!item.isEmpty() && !items.contains(item)) {
+                        items.add(item);
+                    }
+                }
+            } else {
+                String raw = str(itemsEl).trim();
+                for (String part : raw.split("[、,，\\n]")) {
+                    String item = part.trim();
+                    if (!item.isEmpty() && !items.contains(item)) {
+                        items.add(item);
+                    }
+                }
+            }
+        }
+        String summary = str(args.get("summary")).trim();
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (!hasFood && items.isEmpty() && summary.isEmpty()) {
+            out.put("status", "no_food");
+            out.put("has_food", false);
+            out.put("items", items);
+            out.put("summary", "没有在视频里看到明显的食材，请对准冰箱内部再拍一次。");
+            return out;
+        }
+        if (!hasFood && items.isEmpty()) {
+            out.put("status", "no_food");
+            out.put("has_food", false);
+            out.put("items", items);
+            out.put("summary", summary);
+            return out;
+        }
+        if (summary.isEmpty()) {
+            summary = "识别到：" + String.join("、", items);
+        }
+        out.put("status", "success");
+        out.put("has_food", true);
+        out.put("items", items);
+        out.put("summary", summary);
+        return out;
+    }
+
+    private static List<Map<String, Object>> buildPhoneTools() {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("has_food", prop("boolean", "画面里是否看到了食材或食品", null));
+        Map<String, Object> itemsProp = new LinkedHashMap<>();
+        itemsProp.put("type", "array");
+        itemsProp.put("description", "识别到的食材列表，每项为字符串，如“鸡蛋 2个”“牛奶 1盒”");
+        itemsProp.put("items", Map.of("type", "string"));
+        props.put("items", itemsProp);
+        props.put("summary", prop("string", "一句简洁的中文总结，说明识别到的食材", null));
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("type", "object");
+        params.put("properties", props);
+        params.put("required", List.of("has_food", "items", "summary"));
+
+        Map<String, Object> function = new LinkedHashMap<>();
+        function.put("name", "record_phone_recognition");
+        function.put("description", "根据手机视频抽帧拼图识别其中的食材或食品，返回识别结果。");
+        function.put("parameters", params);
+
+        Map<String, Object> tool = new LinkedHashMap<>();
+        tool.put("type", "function");
+        tool.put("function", function);
+        return List.of(tool);
+    }
+
+    // ------------------------------------------------------------------
+    // Live phone-camera recognition (persistent Qwen Realtime session)
+    // ------------------------------------------------------------------
+
+    public PhoneLiveSession openPhoneLiveSession() {
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new IllegalStateException("DASHSCOPE_API_KEY is not configured");
+        }
+        return new PhoneLiveSession();
+    }
+
+    private static class PhoneTurn {
+        final CountDownLatch done = new CountDownLatch(1);
+        final List<JsonObject> calls = new CopyOnWriteArrayList<>();
+        final AtomicReference<String> error = new AtomicReference<>();
+
+        void complete() {
+            done.countDown();
+        }
+    }
+
+    private static class LivePhoneCallback extends OmniRealtimeCallback {
+        volatile PhoneTurn turn;
+
+        void completeCurrent(String error) {
+            PhoneTurn current = turn;
+            if (current == null) return;
+            if (error != null) current.error.compareAndSet(null, error);
+            current.complete();
+        }
+
+        @Override
+        public void onOpen() {
+            // connected
+        }
+
+        @Override
+        public void onClose(int code, String reason) {
+            completeCurrent("实时识别连接已关闭");
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            completeCurrent(t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+
+        @Override
+        public void onEvent(JsonObject message) {
+            String type = message.has("type") ? message.get("type").getAsString() : "";
+            if ("response.function_call_arguments.done".equals(type)) {
+                PhoneTurn current = turn;
+                if (current != null) current.calls.add(message);
+            } else if ("error".equals(type)) {
+                PhoneTurn current = turn;
+                if (current != null) {
+                    current.error.compareAndSet(null, message.toString());
+                    current.complete();
+                }
+            } else if ("response.done".equals(type)) {
+                PhoneTurn current = turn;
+                if (current != null) current.complete();
+            }
+        }
+    }
+
+    /**
+     * A persistent DashScope Omni Realtime session reused across live camera
+     * frames. Each frame is sent as one turn; the model answers through the
+     * record_phone_recognition tool call.
+     */
+    public class PhoneLiveSession implements AutoCloseable {
+        private static final int MAX_TURNS_PER_CONNECTION = 10;
+        private OmniRealtimeConversation conversation;
+        private LivePhoneCallback callback;
+        private int turnCount;
+        private volatile boolean closed;
+
+        public synchronized Map<String, Object> recognizeFrame(String jpegBase64) {
+            if (closed) {
+                throw new IllegalStateException("实时识别会话已关闭");
+            }
+            if (jpegBase64 == null || jpegBase64.isBlank()) {
+                throw new IllegalArgumentException("画面数据为空");
+            }
+            try {
+                ensureConnected();
+                PhoneTurn turn = new PhoneTurn();
+                callback.turn = turn;
+                String clean = stripDataUrl(jpegBase64).replaceAll("\\s", "");
+                // The Realtime API requires audio before an image.
+                conversation.appendAudio(Base64.getEncoder().encodeToString(new byte[32000]));
+                conversation.appendVideo(clean);
+                conversation.commit();
+                conversation.createResponse(LIVE_TRIGGER_INSTRUCTION, List.of(OmniRealtimeModality.TEXT));
+                boolean finished = turn.done.await(30, TimeUnit.SECONDS);
+                callback.turn = null;
+                if (!finished) {
+                    resetQuietly();
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("status", "timeout");
+                    out.put("message", "识别响应超时");
+                    return out;
+                }
+                if (turn.error.get() != null) {
+                    resetQuietly();
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("status", "error");
+                    out.put("message", turn.error.get());
+                    return out;
+                }
+                Map<String, Object> result = null;
+                for (JsonObject call : turn.calls) {
+                    JsonElement nameEl = call.get("name");
+                    if (nameEl == null || nameEl.isJsonNull()) continue;
+                    String fn = nameEl.getAsString();
+                    if (!"record_phone_recognition".equals(fn) && !fn.isBlank()) continue;
+                    String argsRaw = call.has("arguments") ? call.get("arguments").getAsString() : "{}";
+                    try {
+                        result = normalizePhoneToolResult(JsonParser.parseString(argsRaw).getAsJsonObject());
+                    } catch (Exception ex) {
+                        result = new LinkedHashMap<>();
+                        result.put("status", "error");
+                        result.put("message", "invalid tool args: " + ex.getMessage());
+                    }
+                }
+                if (result == null) {
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("status", "error");
+                    out.put("message", "Qwen 没有返回识别结果");
+                    return out;
+                }
+                turnCount++;
+                if (turnCount >= MAX_TURNS_PER_CONNECTION) {
+                    // Bound the conversation context: reconnect lazily on the next frame.
+                    turnCount = 0;
+                    resetQuietly();
+                }
+                return result;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                resetQuietly();
+                throw new IllegalStateException("实时识别被中断", ex);
+            } catch (RuntimeException ex) {
+                resetQuietly();
+                throw ex;
+            } catch (Exception ex) {
+                resetQuietly();
+                throw new IllegalStateException("实时识别失败: " + ex.getMessage(), ex);
+            }
+        }
+
+        private void ensureConnected() throws Exception {
+            if (conversation != null) return;
+            LivePhoneCallback cb = new LivePhoneCallback();
+            OmniRealtimeParam param = OmniRealtimeParam.builder()
+                    .model(MODEL)
+                    .apikey(apiKey)
+                    .url(qwenUrl)
+                    .build();
+            OmniRealtimeConversation conv = new OmniRealtimeConversation(param, cb);
+            conv.connect();
+            Map<String, Object> extra = new HashMap<>();
+            extra.put("instructions", PHONE_LIVE_INSTRUCTIONS);
+            extra.put("tools", buildPhoneTools());
+            extra.put("temperature", 0.1);
+            extra.put("smooth_output", false);
+            try {
+                conv.updateSession(OmniRealtimeConfig.builder()
+                        .modalities(List.of(OmniRealtimeModality.TEXT))
+                        .voice("Tina")
+                        .inputAudioFormat(OmniRealtimeAudioFormat.PCM_16000HZ_MONO_16BIT)
+                        .outputAudioFormat(OmniRealtimeAudioFormat.PCM_24000HZ_MONO_16BIT)
+                        .enableTurnDetection(false)
+                        .parameters(extra)
+                        .build());
+            } catch (Exception ex) {
+                try {
+                    conv.close();
+                } catch (Exception ignored) {
+                }
+                throw ex;
+            }
+            this.callback = cb;
+            this.conversation = conv;
+        }
+
+        private void resetQuietly() {
+            LivePhoneCallback cb = callback;
+            if (cb != null) cb.completeCurrent("识别连接已重置");
+            OmniRealtimeConversation conv = conversation;
+            conversation = null;
+            callback = null;
+            if (conv != null) {
+                try {
+                    conv.close();
+                } catch (Exception ex) {
+                    log.debug("[phoneLive] close failed", ex);
+                }
+            }
+        }
+
+        @Override
+        public synchronized void close() {
+            if (closed) return;
+            closed = true;
+            resetQuietly();
+        }
     }
 
     // ------------------------------------------------------------------

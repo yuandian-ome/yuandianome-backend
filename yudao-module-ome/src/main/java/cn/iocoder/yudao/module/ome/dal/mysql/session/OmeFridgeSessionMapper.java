@@ -5,6 +5,9 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.ome.dal.dataobject.session.OmeFridgeSessionDO;
 import org.apache.ibatis.annotations.Mapper;
 
+import java.time.LocalDateTime;
+import java.util.List;
+
 @Mapper
 public interface OmeFridgeSessionMapper extends BaseMapperX<OmeFridgeSessionDO> {
 
@@ -43,5 +46,13 @@ public interface OmeFridgeSessionMapper extends BaseMapperX<OmeFridgeSessionDO> 
                 .orderByDesc(OmeFridgeSessionDO::getOpenedAt)
                 .orderByDesc(OmeFridgeSessionDO::getId)
                 .last("LIMIT 1"));
+    }
+
+    default List<OmeFridgeSessionDO> selectListByHomeIdBetween(Long homeId, LocalDateTime start, LocalDateTime endExclusive) {
+        return selectList(new LambdaQueryWrapperX<OmeFridgeSessionDO>()
+                .eq(OmeFridgeSessionDO::getHomeId, homeId)
+                .ge(OmeFridgeSessionDO::getOpenedAt, start)
+                .lt(OmeFridgeSessionDO::getOpenedAt, endExclusive)
+                .orderByDesc(OmeFridgeSessionDO::getId));
     }
 }

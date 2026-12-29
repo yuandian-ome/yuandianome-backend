@@ -25,7 +25,6 @@ public class OmeDeviceRespVO {
     private String firmware;
     private String city;
     private String wifi;
-    private String lens;
     private String powerLabel;
     private String doorLabel;
     private String fridgeName;

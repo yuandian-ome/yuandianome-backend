@@ -1,7 +1,9 @@
 package cn.iocoder.yudao.module.ome.job.device;
 
 import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
+import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceShadowDO;
+import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceMapper;
 import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceShadowService;
 import jakarta.annotation.Resource;
@@ -24,20 +26,47 @@ public class OmeDeviceOnlineWatchdogJob {
     private OmeDeviceShadowService shadowService;
     @Resource
     private OmeProperties omeProperties;
+    @Resource
+    private OmeDeviceMapper deviceMapper;
 
     @Scheduled(fixedDelayString = "${ome.device.heartbeat-check-interval-ms:30000}")
     public void markStaleDevicesOffline() {
         // 定时线程没有 HTTP 请求的 tenant context；全局巡检需显式忽略租户过滤。
-        TenantUtils.executeIgnore(this::markStaleDevicesOfflineInternal);
+        TenantUtils.executeIgnore(() -> {
+            // 调试模式：开发者工具添加的模拟设备没有真实硬件心跳，这里定时为其续期
+            renewMockDevicesOnline();
+            markStaleDevicesOfflineInternal();
+        });
+    }
+
+    /**
+     * 仅当 ome.debug.mock-device-online.enabled=true（本地/调试环境）时生效：
+     * 对序列号以配置前缀开头的已绑定模拟设备写入心跳，避免被心跳超时巡检置为离线。
+     */
+    private void renewMockDevicesOnline() {
+        OmeProperties.MockDeviceOnline mock = omeProperties.getDebug() == null
+                ? null : omeProperties.getDebug().getMockDeviceOnline();
+        if (mock == null || !Boolean.TRUE.equals(mock.getEnabled())) {
+            return;
+        }
+        String snPrefix = mock.getSnPrefix();
+        if (snPrefix == null || snPrefix.isBlank()) {
+            return;
+        }
+        List<OmeDeviceDO> devices = deviceMapper.selectBoundListBySnPrefix(snPrefix.trim());
+        for (OmeDeviceDO device : devices) {
+            shadowService.markHeartbeat(device.getId(), null, null, null, null, null, null, null,
+                    null, null, null, null);
+        }
     }
 
     private void markStaleDevicesOfflineInternal() {
-        Integer configured = omeProperties.getDevice().getHeartbeatTimeoutSeconds();
-        int timeoutSeconds = configured == null || configured < 1 ? 120 : configured;
-        LocalDateTime cutoff = LocalDateTime.now().minusSeconds(timeoutSeconds);
+        // 是否超时统一由 shadowService.isOnline 判定，这里只负责把 DB 标记刷成离线
+        int timeoutSeconds = shadowService.heartbeatTimeoutSeconds();
         List<OmeDeviceShadowDO> onlineShadows = shadowService.listOnlineShadows();
         for (OmeDeviceShadowDO shadow : onlineShadows) {
-            if (shadow.getLastHeartbeatAt() != null && !shadow.getLastHeartbeatAt().isBefore(cutoff)) {
+            OmeDeviceDO device = deviceMapper.selectById(shadow.getDeviceId());
+            if (shadowService.isOnline(device, shadow)) {
                 continue;
             }
             shadowService.markOffline(shadow.getDeviceId());

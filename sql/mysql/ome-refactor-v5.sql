@@ -65,7 +65,7 @@ JOIN (
   UNION ALL SELECT 'care', '亲情守护'
   UNION ALL SELECT 'alert', '异常告警'
   UNION ALL SELECT 'expiry', '临期提醒'
-  UNION ALL SELECT 'report', '周报月报'
+  UNION ALL SELECT 'report', '饮食报告'
 ) f
 WHERE s.`deleted` = b'0'
   AND NOT EXISTS (

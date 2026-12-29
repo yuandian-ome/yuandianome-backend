@@ -77,7 +77,6 @@ CREATE TABLE `ome_device` (
   `room` varchar(32) NULL DEFAULT '未分配' COMMENT '摆放位置',
   `wifi_ssid` varchar(64) NULL DEFAULT NULL COMMENT '配网接入的 WiFi 名称',
   `provision_status` varchar(16) NOT NULL DEFAULT 'unprovisioned' COMMENT '配网状态：unprovisioned / provisioned',
-  `online` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否在线',
   `home_display` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否首页展示',
   `sn` varchar(64) NULL DEFAULT NULL COMMENT '设备序列号',
   `firmware` varchar(32) NULL DEFAULT NULL COMMENT '固件版本',
@@ -97,6 +96,22 @@ CREATE TABLE `ome_device` (
   KEY `idx_user_id` (`user_id`),
   UNIQUE KEY `uk_sn_active` (`sn_active`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='家庭设备';
+
+DROP TABLE IF EXISTS `ome_device_release`;
+CREATE TABLE `ome_device_release` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `sn` varchar(64) NOT NULL COMMENT '设备序列号',
+  `reason` varchar(32) NOT NULL COMMENT '释放原因：user_unbind / admin_delete_device / admin_delete_user / admin_change_sn / admin_status',
+  `released_at` datetime NOT NULL COMMENT '释放时间',
+  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`),
+  KEY `idx_sn` (`sn`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='终端设备释放记录';
 
 DROP TABLE IF EXISTS `ome_device_shadow`;
 CREATE TABLE `ome_device_shadow` (
@@ -144,15 +159,35 @@ CREATE TABLE `ome_install_check` (
   KEY `idx_device_id` (`device_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='安装自检';
 
+DROP TABLE IF EXISTS `ome_device_self_check`;
+CREATE TABLE `ome_device_self_check` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `device_id` bigint NOT NULL COMMENT '设备编号',
+  `overall` varchar(16) NOT NULL COMMENT '综合结果：ok / warn / fail',
+  `pass_count` int NOT NULL DEFAULT 0 COMMENT '正常项数',
+  `warn_count` int NOT NULL DEFAULT 0 COMMENT '关注项数',
+  `fail_count` int NOT NULL DEFAULT 0 COMMENT '异常项数',
+  `summary` varchar(255) NULL DEFAULT NULL COMMENT '综合结论',
+  `items_json` json NULL COMMENT '检测项明细',
+  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`),
+  KEY `idx_device_id` (`device_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备智能检测记录';
+
 DROP TABLE IF EXISTS `ome_device_setting`;
 CREATE TABLE `ome_device_setting` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
   `device_id` bigint NOT NULL COMMENT '设备编号',
   `broadcast` varchar(32) NOT NULL DEFAULT 'expiry' COMMENT '播报模式',
+  `speaker_volume` int NOT NULL DEFAULT 60 COMMENT '喇叭音量（0-100）',
   `night_mute` bit(1) NOT NULL DEFAULT b'1' COMMENT '夜间静音',
   `alert_door` bit(1) NOT NULL DEFAULT b'1' COMMENT '开门提醒',
   `alert_power` bit(1) NOT NULL DEFAULT b'1' COMMENT '电源提醒',
-  `alert_abnormal` bit(1) NOT NULL DEFAULT b'1' COMMENT '异常提醒',
   `image_consent` bit(1) NOT NULL DEFAULT b'1' COMMENT '图像识别授权',
   `voice_consent` bit(1) NOT NULL DEFAULT b'0' COMMENT '语音授权',
   `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
@@ -319,6 +354,7 @@ CREATE TABLE `ome_clarification` (
 DROP TABLE IF EXISTS `ome_voice_interaction`;
 CREATE TABLE `ome_voice_interaction` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `home_id` bigint NULL DEFAULT NULL COMMENT '家庭编号',
   `device_id` bigint NULL DEFAULT NULL COMMENT '设备编号',
   `session_id` bigint NULL DEFAULT NULL COMMENT '会话编号',
   `asr_text` varchar(512) NULL DEFAULT NULL COMMENT 'ASR 文本',
@@ -334,6 +370,7 @@ CREATE TABLE `ome_voice_interaction` (
   `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
   PRIMARY KEY (`id`),
+  KEY `idx_home_id` (`home_id`),
   KEY `idx_device_id` (`device_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='语音交互 VoiceInteraction';
 
@@ -521,7 +558,7 @@ CREATE TABLE `ome_alert_event` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
   `home_id` bigint NOT NULL COMMENT '家庭编号',
   `device_id` bigint NULL DEFAULT NULL COMMENT '设备编号',
-  `type` varchar(32) NOT NULL COMMENT 'door_open_timeout / offline / abnormal_open / expire',
+  `type` varchar(32) NOT NULL COMMENT 'door_open_timeout / offline',
   `severity` varchar(16) NOT NULL DEFAULT 'info' COMMENT 'info / warn / critical',
   `payload_json` json NULL COMMENT '告警载荷',
   `status` varchar(16) NOT NULL DEFAULT 'open' COMMENT 'open / acked / closed',
@@ -539,8 +576,8 @@ DROP TABLE IF EXISTS `ome_report`;
 CREATE TABLE `ome_report` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
   `home_id` bigint NOT NULL COMMENT '家庭编号',
-  `period` varchar(32) NOT NULL COMMENT '周期，如 2026-W51 / 2026-12',
-  `type` varchar(16) NOT NULL COMMENT 'weekly / monthly',
+  `period` varchar(32) NOT NULL COMMENT '周期，如 2026-W51 / 2026-12 / 2026',
+  `type` varchar(16) NOT NULL COMMENT '报告类型：weekly / monthly / yearly',
   `payload_json` json NULL COMMENT '报表内容',
   `generated_at` datetime NOT NULL COMMENT '生成时间',
   `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
@@ -551,30 +588,13 @@ CREATE TABLE `ome_report` (
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
   PRIMARY KEY (`id`),
   KEY `idx_home_type` (`home_id`, `type`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='周报月报';
-
-DROP TABLE IF EXISTS `ome_waste_record`;
-CREATE TABLE `ome_waste_record` (
-  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
-  `belief_id` bigint NULL DEFAULT NULL COMMENT '信念编号',
-  `action` varchar(32) NOT NULL COMMENT 'consumed / discarded / expired',
-  `estimated_amount` decimal(10,2) NULL DEFAULT NULL COMMENT '估算金额',
-  `reason` varchar(255) NULL DEFAULT NULL COMMENT '原因',
-  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
-  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
-  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
-  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
-  PRIMARY KEY (`id`),
-  KEY `idx_belief_id` (`belief_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='消耗与浪费流水';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='饮食报告';
 
 DROP TABLE IF EXISTS `ome_message`;
 CREATE TABLE `ome_message` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
   `user_id` bigint NOT NULL COMMENT '接收账号编号',
-  `type` varchar(32) NOT NULL COMMENT '类型：device / platform / assistant / order',
+  `type` varchar(32) NOT NULL COMMENT '类型：device / platform / order',
   `title` varchar(128) NOT NULL COMMENT '标题',
   `summary` varchar(512) NULL DEFAULT NULL COMMENT '摘要',
   `device_id` bigint NULL DEFAULT NULL COMMENT '关联设备',

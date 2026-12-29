@@ -14,7 +14,7 @@ public interface OmeAlertService {
      *
      * @param homeId   家庭编号
      * @param deviceId 设备编号
-     * @param type     告警类型：door_open_timeout / offline / lens_dirty / abnormal_open / expire
+     * @param type     告警类型：door_open_timeout / offline
      * @param severity 级别：info / warn / critical
      * @param detail   告警说明
      * @param payload  附加载荷

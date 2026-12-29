@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 public class OmeProperties {
 
     private Device device = new Device();
+    private Debug debug = new Debug();
     private Media media = new Media();
     private Confidence confidence = new Confidence();
     private Quota quota = new Quota();
@@ -24,6 +25,20 @@ public class OmeProperties {
         private Integer heartbeatTimeoutSeconds = 120;
         /** 离线巡检任务的执行周期（毫秒） */
         private Long heartbeatCheckIntervalMs = 30000L;
+    }
+
+    @Data
+    public static class Debug {
+        /** 调试期模拟设备保活：仅本地/调试环境开启，生产环境保持默认关闭 */
+        private MockDeviceOnline mockDeviceOnline = new MockDeviceOnline();
+    }
+
+    @Data
+    public static class MockDeviceOnline {
+        /** 是否自动续期调试模拟设备的心跳，使其保持在线 */
+        private Boolean enabled = false;
+        /** 调试模拟设备的序列号前缀（开发者工具添加设备时生成） */
+        private String snPrefix = "Ome-DEV-";
     }
 
     @Data

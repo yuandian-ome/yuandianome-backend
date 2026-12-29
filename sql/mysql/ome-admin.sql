@@ -13,8 +13,7 @@ ALTER TABLE `ome_device_shadow`
   ADD COLUMN `tof_cm` int NULL DEFAULT NULL COMMENT 'TOF 读数厘米' AFTER `version`,
   ADD COLUMN `storage_pct` int NULL DEFAULT NULL COMMENT '存储余量百分比' AFTER `tof_cm`,
   ADD COLUMN `wifi_rssi` int NULL DEFAULT NULL COMMENT 'WiFi RSSI dBm' AFTER `storage_pct`,
-  ADD COLUMN `lens_status` varchar(16) NULL DEFAULT NULL COMMENT '镜头洁净度：clean / slightly_dirty / dirty / unknown' AFTER `wifi_rssi`,
-  ADD COLUMN `camera_status` varchar(16) NULL DEFAULT NULL COMMENT '摄像头状态：normal / dirty / abnormal / unknown' AFTER `lens_status`,
+  ADD COLUMN `camera_status` varchar(16) NULL DEFAULT NULL COMMENT '摄像头状态：normal / dirty / abnormal / unknown' AFTER `wifi_rssi`,
   ADD COLUMN `mic_status` varchar(16) NULL DEFAULT NULL COMMENT '麦克风状态：normal / abnormal / unknown' AFTER `camera_status`,
   ADD COLUMN `speaker_status` varchar(16) NULL DEFAULT NULL COMMENT '扬声器状态：normal / abnormal / unknown' AFTER `mic_status`;
 
@@ -228,10 +227,8 @@ CREATE TABLE `ome_ops_setting` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
   `door_alert` bit(1) NOT NULL DEFAULT b'1' COMMENT '忘关门提醒',
   `power_alert` bit(1) NOT NULL DEFAULT b'1' COMMENT '停电告警',
-  `lens_alert` bit(1) NOT NULL DEFAULT b'1' COMMENT '镜头洁净度提醒',
   `night_quiet` bit(1) NOT NULL DEFAULT b'1' COMMENT '夜间静音',
   `clip_delete` bit(1) NOT NULL DEFAULT b'1' COMMENT '识别后删除片段',
-  `care_signal_only` bit(1) NOT NULL DEFAULT b'1' COMMENT '亲情守护仅结构化信号',
   `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
@@ -306,8 +303,8 @@ CREATE TABLE `ome_pipeline_stage` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='识别管道阶段统计';
 
 -- ========== 运营基础配置 ==========
-INSERT INTO `ome_ops_setting` (`id`, `door_alert`, `power_alert`, `lens_alert`, `night_quiet`, `clip_delete`, `care_signal_only`, `creator`, `updater`, `deleted`, `tenant_id`) VALUES
-(1, b'1', b'1', b'1', b'1', b'1', b'1', '1', '1', b'0', 1)
+INSERT INTO `ome_ops_setting` (`id`, `door_alert`, `power_alert`, `night_quiet`, `clip_delete`, `creator`, `updater`, `deleted`, `tenant_id`) VALUES
+(1, b'1', b'1', b'1', b'1', '1', '1', b'0', 1)
 ON DUPLICATE KEY UPDATE `door_alert` = VALUES(`door_alert`);
 
 INSERT INTO `ome_pipeline_stage` (`code`, `name`, `ok_count`, `fail_count`, `note`, `sort`, `creator`, `updater`, `deleted`, `tenant_id`) VALUES

@@ -70,7 +70,10 @@ import cn.iocoder.yudao.module.ome.dal.mysql.subscription.OmeSubscriptionItemMap
 import cn.iocoder.yudao.module.ome.dal.mysql.subscription.OmeSubscriptionMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.voice.OmeVoiceInteractionMapper;
 import cn.iocoder.yudao.module.ome.enums.OmeAdminPermissions;
+import cn.iocoder.yudao.module.ome.enums.OmeDeviceSettingCategoryEnum;
+import cn.iocoder.yudao.module.ome.enums.OmeSessionStatusEnum;
 import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceDisplayUtils;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceShadowService;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceReleaseService;
 import cn.iocoder.yudao.module.ome.service.guard.OmeAlertService;
@@ -114,6 +117,22 @@ public class OmeAdminServiceImpl implements OmeAdminService {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final DateTimeFormatter DAY_FMT = DateTimeFormatter.ofPattern("MM-dd");
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+
+    /** 设备功能设置字段展示顺序与文案，顺序与小程序「设备设置」页一致 */
+    private static final Map<String, String> DEVICE_SETTING_FIELD_LABELS = createDeviceSettingFieldLabels();
+
+    private static Map<String, String> createDeviceSettingFieldLabels() {
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("imageConsent", "开关门时识别食材");
+        labels.put("broadcast", "播报模式");
+        labels.put("speakerVolume", "喇叭音量");
+        labels.put("nightMute", "夜间静音");
+        labels.put("alertDoor", "忘关门提醒");
+        labels.put("alertPower", "停电提醒");
+        labels.put("voiceConsent", "语音上云解析");
+        labels.put("roommateAck", "查看同住人告知");
+        return Collections.unmodifiableMap(labels);
+    }
 
     @Resource private OmeHomeMapper homeMapper;
     @Resource private OmeHomeMemberMapper homeMemberMapper;
@@ -213,45 +232,155 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         List<Map<String, Object>> alerts = buildAlerts(ctx);
         List<Map<String, Object>> quotas = buildQuotas(ctx);
         List<Map<String, Object>> subscriptions = buildSubscriptions(ctx);
-        List<Map<String, Object>> orders = buildOrders(ctx);
         List<Map<String, Object>> tickets = buildTickets(ctx);
         List<Map<String, Object>> sessions = buildSessions(ctx);
         List<Map<String, Object>> voices = buildVoices(ctx);
         Map<String, Object> pipeline = buildPipeline(ctx);
 
+        LocalDate today = LocalDate.now();
+        LocalDateTime dayStart = today.atStartOfDay();
+        LocalDateTime dayEnd = today.plusDays(1).atStartOfDay();
+        LocalDateTime monthStart = today.withDayOfMonth(1).atStartOfDay();
+        LocalDateTime nextMonthStart = today.withDayOfMonth(1).plusMonths(1).atStartOfDay();
+
         long online = devices.stream().filter(item -> Boolean.TRUE.equals(item.get("online"))).count();
+        long boundDevices = devices.stream().filter(item -> "bound".equals(item.get("status"))).count();
+        long activeHomes = ctx.devices.stream()
+                .filter(device -> device.getHomeId() != null)
+                .filter(device -> "bound".equals(StrUtil.blankToDefault(device.getStatus(), "bound")))
+                .map(OmeDeviceDO::getHomeId)
+                .distinct()
+                .count();
+
+        // 今日识别事件直接按观测表落库时间聚合，不再使用演示常量
+        List<OmeObservationDO> todayObservations = ctx.observations.stream()
+                .filter(item -> isInRange(item.getCreateTime(), dayStart, dayEnd))
+                .toList();
+        long todayEvents = todayObservations.size();
+        int highConfidence = omeProperties.getConfidence().getHigh();
+        long silentEvents = todayObservations.stream()
+                .filter(item -> item.getConfidence() != null && item.getConfidence() >= highConfidence)
+                .count();
+        String silentRate = todayEvents == 0 ? "0%" : Math.round(silentEvents * 100.0 / todayEvents) + "%";
+
+        // 最近 7 天识别量按自然日分组统计
+        Map<LocalDate, Long> eventsByDay = ctx.observations.stream()
+                .filter(item -> item.getCreateTime() != null)
+                .collect(Collectors.groupingBy(item -> item.getCreateTime().toLocalDate(), Collectors.counting()));
+        List<String> weekDays = new ArrayList<>();
+        List<Long> weekBars = new ArrayList<>();
+        for (int i = 6; i >= 0; i--) {
+            LocalDate day = today.minusDays(i);
+            weekDays.add(day.format(DAY_FMT));
+            weekBars.add(eventsByDay.getOrDefault(day, 0L));
+        }
+
         long pendingCount = pending.size();
         long alertCount = alerts.stream().filter(item -> !"已关闭".equals(item.get("status"))).count();
+        long openTickets = tickets.stream().filter(item -> !"已完成".equals(item.get("status"))).count();
+        long pendingCorrections = ctx.corrections.stream()
+                .filter(item -> item.getUsedStatus() == null || "pending".equals(item.getUsedStatus()))
+                .count();
+
         double avgCost = quotas.isEmpty() ? 0D : quotas.stream()
                 .mapToDouble(item -> ((Number) item.get("cost")).doubleValue()).average().orElse(0D);
-        double commission = orders.stream().mapToDouble(item -> ((Number) item.get("commission")).doubleValue()).sum();
         long validSub = subscriptions.stream().filter(item -> "有效".equals(item.get("status"))).count();
-        long openTickets = tickets.stream().filter(item -> !"已完成".equals(item.get("status"))).count();
-        long abnormalSessions = sessions.stream()
-                .filter(item -> String.valueOf(item.get("status")).matches("上传超时|失败")).count();
+        List<OmeOrderDO> monthOrderList = ctx.orders.stream()
+                .filter(item -> isInRange(item.getCreateTime(), monthStart, nextMonthStart))
+                .toList();
+        double commission = monthOrderList.stream()
+                .mapToDouble(item -> item.getCommission() == null ? 0D : item.getCommission().doubleValue())
+                .sum();
+
+        long todaySessions = ctx.sessions.stream()
+                .filter(item -> isInRange(sessionTime(item), dayStart, dayEnd))
+                .count();
+        long abnormalSessions = ctx.sessions.stream()
+                .filter(item -> isInRange(sessionTime(item), dayStart, dayEnd))
+                .filter(item -> OmeSessionStatusEnum.FAILED.getStatus().equals(item.getStatus())
+                        || OmeSessionStatusEnum.UPLOAD_TIMEOUT.getStatus().equals(item.getStatus()))
+                .count();
+        long todayVoices = ctx.voices.stream()
+                .filter(item -> isInRange(item.getCreateTime(), dayStart, dayEnd))
+                .count();
+
+        long quotaRecog = quotas.stream().mapToLong(item -> ((Number) item.get("recog")).longValue()).sum();
+        long quotaAsr = quotas.stream().mapToLong(item -> ((Number) item.get("asr")).longValue()).sum();
+        long quotaRecipe = quotas.stream().mapToLong(item -> ((Number) item.get("recipe")).longValue()).sum();
+        long quotaRecogLimit = quotas.stream().mapToLong(item -> ((Number) item.get("recogLimit")).longValue()).sum();
+        long quotaAsrLimit = quotas.stream().mapToLong(item -> ((Number) item.get("asrLimit")).longValue()).sum();
+        long quotaRecipeLimit = quotas.stream().mapToLong(item -> ((Number) item.get("recipeLimit")).longValue()).sum();
+        long quotaUsed = quotaRecog + quotaAsr + quotaRecipe;
+        long quotaLimit = quotaRecogLimit + quotaAsrLimit + quotaRecipeLimit;
+        long quotaUsagePct = quotaLimit == 0 ? 0L : Math.round(quotaUsed * 100.0 / quotaLimit);
 
         Map<String, Object> dashboard = new LinkedHashMap<>();
         dashboard.put("onlineDevices", online);
         dashboard.put("deviceTotal", devices.size());
-        dashboard.put("todayEvents", 1284);
-        dashboard.put("silentRate", "71%");
+        dashboard.put("boundDevices", boundDevices);
+        dashboard.put("activeHomes", activeHomes);
+        dashboard.put("todayEvents", todayEvents);
+        dashboard.put("silentEvents", silentEvents);
+        dashboard.put("silentRate", silentRate);
         dashboard.put("pending", pendingCount);
         dashboard.put("alerts", alertCount);
         dashboard.put("avgCost", BigDecimal.valueOf(avgCost).setScale(1, RoundingMode.HALF_UP));
+        dashboard.put("costTarget", omeProperties.getQuota().getCostTarget());
+        dashboard.put("costLimit", omeProperties.getQuota().getCostLimit());
         dashboard.put("validSubscriptions", validSub);
         dashboard.put("commission", BigDecimal.valueOf(commission).setScale(1, RoundingMode.HALF_UP));
+        dashboard.put("monthOrders", monthOrderList.size());
         dashboard.put("openTickets", openTickets);
-        dashboard.put("todaySessions", sessions.size());
+        dashboard.put("pendingCorrections", pendingCorrections);
+        dashboard.put("todaySessions", todaySessions);
         dashboard.put("abnormalSessions", abnormalSessions);
-        dashboard.put("todayVoices", voices.size());
+        dashboard.put("totalSessions", sessions.size());
+        dashboard.put("todayVoices", todayVoices);
+        dashboard.put("totalVoices", voices.size());
         dashboard.put("pipelineQueue", pipeline.get("queue"));
-        dashboard.put("model", pipeline.get("model"));
+        dashboard.put("model", latestVisionModel(ctx));
+        dashboard.put("quotaUsagePct", quotaUsagePct);
+        dashboard.put("quotaRecog", quotaRecog);
+        dashboard.put("quotaAsr", quotaAsr);
+        dashboard.put("quotaRecipe", quotaRecipe);
         dashboard.put("todoAlerts", alerts.stream()
                 .filter(item -> !"已关闭".equals(item.get("status")))
                 .limit(4)
                 .toList());
-        dashboard.put("weekBars", List.of(42, 55, 48, 63, 70, 66, 81));
+        dashboard.put("weekDays", weekDays);
+        dashboard.put("weekBars", weekBars);
+        dashboard.put("updatedAt", LocalDateTime.now().format(TIME_FMT));
         return dashboard;
+    }
+
+    private boolean isInRange(LocalDateTime time, LocalDateTime start, LocalDateTime end) {
+        return time != null && !time.isBefore(start) && time.isBefore(end);
+    }
+
+    private LocalDateTime sessionTime(OmeFridgeSessionDO session) {
+        return session.getOpenedAt() != null ? session.getOpenedAt() : session.getCreateTime();
+    }
+
+    private String latestVisionModel(Context ctx) {
+        String model = null;
+        LocalDateTime latest = null;
+        for (OmeObservationDO item : ctx.observations) {
+            if (StrUtil.isNotBlank(item.getModelVersion()) && item.getCreateTime() != null
+                    && (latest == null || item.getCreateTime().isAfter(latest))) {
+                latest = item.getCreateTime();
+                model = item.getModelVersion();
+            }
+        }
+        for (OmeFridgeSessionDO item : ctx.sessions) {
+            if (StrUtil.isNotBlank(item.getModelVersion())) {
+                LocalDateTime time = sessionTime(item);
+                if (latest == null || (time != null && time.isAfter(latest))) {
+                    latest = time;
+                    model = item.getModelVersion();
+                }
+            }
+        }
+        return model == null ? "—" : model;
     }
 
     @Override
@@ -260,10 +389,8 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("doorAlert", Boolean.TRUE.equals(setting.getDoorAlert()));
         map.put("powerAlert", Boolean.TRUE.equals(setting.getPowerAlert()));
-        map.put("lensAlert", Boolean.TRUE.equals(setting.getLensAlert()));
         map.put("nightQuiet", Boolean.TRUE.equals(setting.getNightQuiet()));
         map.put("clipDelete", Boolean.TRUE.equals(setting.getClipDelete()));
-        map.put("careSignalOnly", Boolean.TRUE.equals(setting.getCareSignalOnly()));
         // 置信度分层与云服务默认配额直接来源于后端生效配置，避免运营台文案与实际策略不一致
         map.put("confidenceHigh", omeProperties.getConfidence().getHigh());
         map.put("confidenceMid", omeProperties.getConfidence().getMid());
@@ -544,7 +671,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
                     .set(OmeDeviceDO::getHomeId, null)
                     .set(OmeDeviceDO::getUserId, null)
                     .set(OmeDeviceDO::getHomeDisplay, false)
-                    .set(OmeDeviceDO::getOnline, false)
                     .set(OmeDeviceDO::getUnbindAt, LocalDateTime.now()));
         }
         addLog("修改设备", StrUtil.blankToDefault(reqVO.getSn(), String.valueOf(device.getId())));
@@ -752,15 +878,8 @@ public class OmeAdminServiceImpl implements OmeAdminService {
                     .set(OmeDeviceDO::getUserId, null)
                     .set(OmeDeviceDO::getStatus, "unbound")
                     .set(OmeDeviceDO::getHomeDisplay, false)
-                    .set(OmeDeviceDO::getOnline, false)
                     .set(OmeDeviceDO::getUnbindAt, LocalDateTime.now()));
-            OmeDeviceShadowDO shadow = shadowMapper.selectByDeviceId(device.getId());
-            if (shadow != null) {
-                shadowMapper.update(null, new LambdaUpdateWrapper<OmeDeviceShadowDO>()
-                        .eq(OmeDeviceShadowDO::getId, shadow.getId())
-                        .set(OmeDeviceShadowDO::getOnline, false)
-                        .set(OmeDeviceShadowDO::getVersion, shadow.getVersion() == null ? 1 : shadow.getVersion() + 1));
-            }
+            shadowService.markOffline(device.getId());
         }
         homeMemberMapper.deleteByHomeId(homeId);
         homeMapper.deleteById(homeId);
@@ -813,6 +932,10 @@ public class OmeAdminServiceImpl implements OmeAdminService {
                         convertList(ctx.subscriptions, OmeSubscriptionDO::getId))
                 .stream().collect(Collectors.groupingBy(OmeSubscriptionItemDO::getSubscriptionId));
         ctx.alerts = alertEventMapper.selectList();
+        ctx.corrections = correctionMapper.selectList();
+        ctx.orders = orderMapper.selectList();
+        ctx.tickets = ticketMapper.selectList();
+        ctx.voices = voiceMapper.selectList();
         ctx.homesByUser = new java.util.HashMap<>();
         for (OmeHomeDO home : ctx.homes) {
             if (home.getOwnerUserId() != null) {
@@ -847,8 +970,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             OmeDeviceShadowDO shadow = ctx.shadowMap.get(device.getId());
             OmeFridgeModelDO model = device.getModelId() == null ? null : ctx.fridgeModelMap.get(device.getModelId());
             OmeFridgeSessionDO latestSession = latestSessionOf(ctx, device.getId());
-            boolean online = shadow != null && shadow.getOnline() != null ? shadow.getOnline()
-                    : Boolean.TRUE.equals(device.getOnline());
+            boolean online = shadowService.isOnline(device, shadow);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", StrUtil.blankToDefault(device.getSn(), String.valueOf(device.getId())));
             row.put("deviceId", device.getId());
@@ -862,12 +984,11 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             row.put("userId", accountUserId);
             row.put("city", home == null ? "" : StrUtil.blankToDefault(home.getCity(), ""));
             row.put("online", online);
-            // 供电/网络/镜头/门状态均来自设备影子，型号名来自型号表，最近事件来自会话表
-            row.put("power", displayPowerSource(shadow == null ? null : shadow.getPowerSource()));
-            row.put("wifi", displayWifi(shadow == null ? null : shadow.getWifiRssi(), online));
-            row.put("lens", displayLens(shadow == null ? null : shadow.getLensStatus()));
+            // 供电/网络/门状态均来自设备影子，型号名来自型号表，最近事件来自会话表
+            row.put("power", OmeDeviceDisplayUtils.powerSource(shadow == null ? null : shadow.getPowerSource()));
+            row.put("wifi", OmeDeviceDisplayUtils.wifi(shadow == null ? null : shadow.getWifiRssi(), online));
             row.put("firmware", StrUtil.blankToDefault(device.getFirmware(), "—"));
-            row.put("door", displayDoor(shadow == null ? null : shadow.getDoorState()));
+            row.put("door", OmeDeviceDisplayUtils.door(shadow == null ? null : shadow.getDoorState()));
             row.put("lastEvent", latestSession == null ? "—" : formatTime(latestSession.getOpenedAt()));
             row.put("fridge", model == null ? StrUtil.blankToDefault(device.getName(), "")
                     : StrUtil.blankToDefault(model.getBrand() + " " + model.getDoorType(), device.getName()));
@@ -883,14 +1004,60 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         Map<String, Object> map = new LinkedHashMap<>();
         String broadcast = setting == null || StrUtil.isBlank(setting.getBroadcast()) ? "expiry" : setting.getBroadcast();
         map.put("broadcast", displayBroadcast(broadcast));
+        map.put("speakerVolume", setting == null || setting.getSpeakerVolume() == null ? 60 : setting.getSpeakerVolume());
         map.put("nightMute", setting == null || setting.getNightMute() == null || Boolean.TRUE.equals(setting.getNightMute()));
         map.put("alertDoor", setting == null || setting.getAlertDoor() == null || Boolean.TRUE.equals(setting.getAlertDoor()));
         map.put("alertPower", setting == null || setting.getAlertPower() == null || Boolean.TRUE.equals(setting.getAlertPower()));
-        map.put("alertAbnormal", setting == null || setting.getAlertAbnormal() == null || Boolean.TRUE.equals(setting.getAlertAbnormal()));
         map.put("imageConsent", setting == null || setting.getImageConsent() == null || Boolean.TRUE.equals(setting.getImageConsent()));
         map.put("voiceConsent", setting != null && Boolean.TRUE.equals(setting.getVoiceConsent()));
         map.put("roommateAck", setting != null && Boolean.TRUE.equals(setting.getRoommateAck()));
+        map.put("categories", buildDeviceSettingCategories(map));
         return map;
+    }
+
+    /**
+     * 按「基本功能 / 播报 / 提醒 / 隐私与授权」分组输出设备设置，供运营后台按分类展示。
+     */
+    private List<Map<String, Object>> buildDeviceSettingCategories(Map<String, Object> settings) {
+        Map<String, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
+        for (OmeDeviceSettingCategoryEnum category : OmeDeviceSettingCategoryEnum.values()) {
+            grouped.put(category.getKey(), new ArrayList<>());
+        }
+        for (Map.Entry<String, String> entry : DEVICE_SETTING_FIELD_LABELS.entrySet()) {
+            String field = entry.getKey();
+            OmeDeviceSettingCategoryEnum category = OmeDeviceSettingCategoryEnum.ofField(field);
+            if (category == null) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("key", field);
+            item.put("label", entry.getValue());
+            item.put("value", displayDeviceSettingValue(field, settings.get(field)));
+            grouped.get(category.getKey()).add(item);
+        }
+        List<Map<String, Object>> categories = new ArrayList<>();
+        for (OmeDeviceSettingCategoryEnum category : OmeDeviceSettingCategoryEnum.values()) {
+            Map<String, Object> group = new LinkedHashMap<>();
+            group.put("key", category.getKey());
+            group.put("name", category.getName());
+            group.put("items", grouped.get(category.getKey()));
+            categories.add(group);
+        }
+        return categories;
+    }
+
+    private String displayDeviceSettingValue(String field, Object value) {
+        if ("broadcast".equals(field)) {
+            return value == null ? "" : String.valueOf(value);
+        }
+        if ("speakerVolume".equals(field)) {
+            return (value == null ? 60 : value) + "%";
+        }
+        boolean on = Boolean.TRUE.equals(value);
+        if ("roommateAck".equals(field)) {
+            return on ? "已告知" : "未告知";
+        }
+        return on ? "开启" : "关闭";
     }
 
     private String displayBroadcast(String broadcast) {
@@ -1089,7 +1256,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
 
     private List<Map<String, Object>> buildCorrections(Context ctx) {
         List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeCorrectionDO item : correctionMapper.selectList()) {
+        for (OmeCorrectionDO item : ctx.corrections) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", item.getCorrectionNo());
             row.put("user", item.getUserId() == null ? "未绑定" : StrUtil.blankToDefault(displayName(ctx.userMap.get(item.getUserId())), "未绑定"));
@@ -1178,7 +1345,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
 
     private List<Map<String, Object>> buildOrders(Context ctx) {
         List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeOrderDO item : orderMapper.selectList()) {
+        for (OmeOrderDO item : ctx.orders) {
             // 订单归属账号（user_id）
             MemberUserDO user = item.getUserId() == null ? null : ctx.userMap.get(item.getUserId());
             Map<String, Object> row = new LinkedHashMap<>();
@@ -1237,7 +1404,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
 
     private List<Map<String, Object>> buildTickets(Context ctx) {
         List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeTicketDO item : ticketMapper.selectList()) {
+        for (OmeTicketDO item : ctx.tickets) {
             OmeDeviceDO device = item.getDeviceId() == null ? null : ctx.deviceMap.get(item.getDeviceId());
             MemberUserDO reporter = item.getUserId() == null ? null : ctx.userMap.get(item.getUserId());
             Map<String, Object> row = new LinkedHashMap<>();
@@ -1337,22 +1504,20 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             row.put("device", StrUtil.blankToDefault(device.getSn(), String.valueOf(device.getId())));
             row.put("user", ownerName(ctx, device.getHomeId()));
             row.put("userId", accountUserId(ctx, device));
-            boolean online = shadow != null && shadow.getOnline() != null ? shadow.getOnline()
-                    : Boolean.TRUE.equals(device.getOnline());
+            boolean online = shadowService.isOnline(device, shadow);
             row.put("online", online);
             // 门/安装/供电/设备状态都由设备影子派生；状态列为英文枚举，展示时翻译中文
-            row.put("door", displayDoor(shadow == null ? null : shadow.getDoorState()));
+            row.put("door", OmeDeviceDisplayUtils.door(shadow == null ? null : shadow.getDoorState()));
             row.put("tof", shadow == null || shadow.getTofCm() == null ? "—" : shadow.getTofCm() + " cm");
-            row.put("install", shadow == null ? "待检测" : displayInstall(shadow.getInstallStatus()));
-            row.put("power", displayPowerSource(shadow == null ? null : shadow.getPowerSource()));
+            row.put("install", shadow == null ? "待检测" : OmeDeviceDisplayUtils.install(shadow.getInstallStatus()));
+            row.put("power", OmeDeviceDisplayUtils.powerSource(shadow == null ? null : shadow.getPowerSource()));
             row.put("battery", shadow == null || shadow.getBattery() == null ? "—" : shadow.getBattery() + "%");
             row.put("heartbeat", shadow == null ? "—" : formatTime(shadow.getLastHeartbeatAt()));
             row.put("storage", shadow == null || shadow.getStoragePct() == null ? "—" : shadow.getStoragePct() + "%");
-            row.put("wifi", displayWifi(shadow == null ? null : shadow.getWifiRssi(), online));
-            row.put("lens", displayLens(shadow == null ? null : shadow.getLensStatus()));
-            row.put("camera", shadow == null ? "未知" : displayQuality(shadow.getCameraStatus()));
-            row.put("mic", shadow == null ? "未知" : displayQuality(shadow.getMicStatus()));
-            row.put("speaker", shadow == null ? "未知" : displayQuality(shadow.getSpeakerStatus()));
+            row.put("wifi", OmeDeviceDisplayUtils.wifi(shadow == null ? null : shadow.getWifiRssi(), online));
+            row.put("camera", shadow == null ? "未知" : OmeDeviceDisplayUtils.quality(shadow.getCameraStatus()));
+            row.put("mic", shadow == null ? "未知" : OmeDeviceDisplayUtils.quality(shadow.getMicStatus()));
+            row.put("speaker", shadow == null ? "未知" : OmeDeviceDisplayUtils.quality(shadow.getSpeakerStatus()));
             row.put("lastSession", lastSession == null ? "—" : lastSession.getSessionNo());
             row.put("version", shadow == null || shadow.getVersion() == null ? 0 : shadow.getVersion());
             list.add(row);
@@ -1374,7 +1539,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             row.put("mic", Boolean.TRUE.equals(item.getMicOk()));
             row.put("speaker", Boolean.TRUE.equals(item.getSpeakerOk()));
             row.put("network", Boolean.TRUE.equals(item.getNetworkOk()));
-            row.put("result", displayInstallResult(item.getResult(), item.getCameraOk()));
+            row.put("result", OmeDeviceDisplayUtils.installResult(item.getResult(), item.getCameraOk()));
             row.put("note", StrUtil.blankToDefault(item.getNote(), ""));
             row.put("time", formatTime(item.getCreateTime()));
             list.add(row);
@@ -1410,7 +1575,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
 
     private List<Map<String, Object>> buildVoices(Context ctx) {
         List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeVoiceInteractionDO item : voiceMapper.selectList()) {
+        for (OmeVoiceInteractionDO item : ctx.voices) {
             OmeDeviceDO device = item.getDeviceId() == null ? null : ctx.deviceMap.get(item.getDeviceId());
             OmeFridgeSessionDO session = item.getSessionId() == null ? null : ctx.sessionMap.get(item.getSessionId());
             OmeHomeDO home = device != null && device.getHomeId() != null
@@ -1661,8 +1826,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return switch (type) {
             case "door_open_timeout" -> "忘关门";
             case "offline" -> "停电";
-            case "abnormal_open" -> "异常开门";
-            case "lens_dirty" -> "镜头洁净度";
             default -> type;
         };
     }
@@ -1716,29 +1879,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return "冷藏前区";
     }
 
-    private String displayDoor(String doorState) {
-        if ("open".equals(doorState)) {
-            return "开启";
-        }
-        if ("closed".equals(doorState)) {
-            return "已关闭";
-        }
-        return "未知";
-    }
-
-    private String displayInstall(String status) {
-        if ("ok".equals(status)) {
-            return "已通过";
-        }
-        if ("fail".equals(status)) {
-            return "未通过";
-        }
-        if ("pending".equals(status)) {
-            return "待检测";
-        }
-        return "需复检";
-    }
-
     private OmeFridgeSessionDO latestSessionOf(Context ctx, Long deviceId) {
         OmeFridgeSessionDO latest = null;
         for (OmeFridgeSessionDO session : ctx.sessions) {
@@ -1751,67 +1891,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             }
         }
         return latest;
-    }
-
-    private String displayPowerSource(String powerSource) {
-        if ("battery".equals(powerSource)) {
-            return "电池供电";
-        }
-        return "USB 常供电";
-    }
-
-    private String displayWifi(Integer rssi, boolean online) {
-        if (!online) {
-            return "离线";
-        }
-        if (rssi == null) {
-            return "良好";
-        }
-        if (rssi >= -60) {
-            return "良好";
-        }
-        if (rssi >= -75) {
-            return "一般";
-        }
-        return "较差";
-    }
-
-    private String displayLens(String lensStatus) {
-        if ("slightly_dirty".equals(lensStatus)) {
-            return "轻微油污";
-        }
-        if ("dirty".equals(lensStatus)) {
-            return "重度污渍";
-        }
-        if ("unknown".equals(lensStatus)) {
-            return "未知";
-        }
-        return "洁净";
-    }
-
-    private String displayQuality(String code) {
-        if (code == null) {
-            return "未知";
-        }
-        return switch (code) {
-            case "normal" -> "正常";
-            case "dirty" -> "轻微油污";
-            case "abnormal" -> "异常";
-            case "unknown" -> "未知";
-            default -> code;
-        };
-    }
-
-    private String displayInstallResult(String result, Boolean cameraOk) {
-        if (result == null) {
-            return Boolean.TRUE.equals(cameraOk) ? "通过" : "未通过";
-        }
-        return switch (result) {
-            case "pass" -> "通过";
-            case "fail" -> "未通过";
-            case "recheck" -> "需复检";
-            default -> result;
-        };
     }
 
     private String displayMediaStatus(String mediaStatus) {
@@ -1905,9 +1984,9 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         }
         return switch (intent) {
             case "clarify_confirm" -> "澄清确认";
-            case "dish_check" -> "点菜判断";
+            case "dish_check", "dish_request" -> "点菜判断";
             case "restock_confirm" -> "确认补货";
-            case "inventory_query" -> "查询食材";
+            case "inventory_query", "query_inventory" -> "查询食材";
             case "recommend_meal" -> "今日搭配";
             case "device_control" -> "设备控制";
             case "delete_record" -> "删除记录";
@@ -1937,6 +2016,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         }
         return switch (result) {
             case "written_back" -> "已写回食材状态";
+            case "answered" -> "已答复";
             case "awaiting_confirm" -> "等待口头确认";
             case "list_updated" -> "清单已更新";
             case "broadcast" -> "已播报";
@@ -2157,6 +2237,10 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         /** 订阅编号 -> 订阅项目 */
         private Map<Long, List<OmeSubscriptionItemDO>> subscriptionItemMap;
         private List<OmeAlertEventDO> alerts;
+        private List<OmeCorrectionDO> corrections;
+        private List<OmeOrderDO> orders;
+        private List<OmeTicketDO> tickets;
+        private List<OmeVoiceInteractionDO> voices;
         /** 账号 -> 关联家庭列表（户主或有效成员） */
         private Map<Long, List<OmeHomeDO>> homesByUser;
     }

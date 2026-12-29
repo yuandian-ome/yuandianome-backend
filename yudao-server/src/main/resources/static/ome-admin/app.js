@@ -60,10 +60,8 @@
   const DEFAULT_SETTINGS = {
     doorAlert: true,
     powerAlert: true,
-    lensAlert: true,
     nightQuiet: true,
     clipDelete: true,
-    careSignalOnly: true,
     confidenceHigh: 90,
     confidenceMid: 60,
     quota: {
@@ -267,6 +265,7 @@
       permissionTree: [],
       settings: Object.assign({}, DEFAULT_SETTINGS),
       pipeline: { model: '—', asr: '—', queue: 0, avg: '—', retry: 0, dlq: 0, timeout: 0, stages: [], jobs: [], dead: [] },
+      dashboard: {},
     };
   }
 
@@ -775,41 +774,66 @@
   }
 
   function renderDashboard(data) {
-    const online = data.devices.filter(function (d) { return d.online; }).length;
-    const pending = data.pending.filter(function (d) { return d.status !== '已确认'; }).length;
-    const alerts = data.alerts.filter(function (d) { return d.status !== '已关闭'; }).length;
-    const avgCost = (data.quotas.length ? data.quotas.reduce(function (sum, item) { return sum + item.cost; }, 0) / data.quotas.length : 0).toFixed(1);
-    const commission = data.orders.reduce(function (sum, item) { return sum + item.commission; }, 0).toFixed(1);
-    const bars = [42, 55, 48, 63, 70, 66, 81].map(function (n) {
-      return '<div class="bar"><span style="height:' + n + '%"></span></div>';
-    }).join('');
+    const d = data.dashboard || {};
+    const num = function (value) { return value == null ? 0 : Number(value); };
+    const weekDays = d.weekDays || [];
+    const weekBars = d.weekBars || [];
+    const maxBar = weekBars.length ? Math.max.apply(null, weekBars.map(function (n) { return num(n); }).concat([1])) : 1;
+    const bars = weekBars.length ? weekBars.map(function (n, i) {
+      const value = num(n);
+      const height = value > 0 ? Math.max(4, Math.round((value / maxBar) * 100)) : 0;
+      return '<div class="bar" title="' + esc((weekDays[i] || '') + '：' + value + ' 条') + '"><span style="height:' + height + '%"></span></div>';
+    }).join('') : '<div class="bar"><span style="height:0"></span></div>';
+    const axis = weekDays.length ? '<div class="bars-axis">' + weekDays.map(function (day) {
+      return '<span>' + esc(day) + '</span>';
+    }).join('') + '</div>' : '';
+    const weekRange = weekDays.length ? '最近 7 天（' + weekDays[0] + ' ~ ' + weekDays[weekDays.length - 1] + '）' : '最近 7 天';
+    const todoAlerts = d.todoAlerts || data.alerts.filter(function (a) { return a.status !== '已关闭'; }).slice(0, 4);
+    const alertRows = todoAlerts.length ? todoAlerts.map(function (a) {
+      return '<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eef2f7;font-size:13px"><span>' + esc(a.device + ' · ' + a.type) + '</span>' + statusTag(a.level) + '</div>';
+    }).join('') : '<div class="page-note" style="padding:8px 0">暂无未处理告警</div>';
+    const costTarget = d.costTarget == null ? 4 : d.costTarget;
+    const costLimit = d.costLimit == null ? 5 : d.costLimit;
+    const todoChips =
+      '<div class="todo-grid">' +
+        '<div class="todo-chip"><span>待确认队列</span><b>' + num(d.pending) + '</b></div>' +
+        '<div class="todo-chip"><span>未处理告警</span><b>' + num(d.alerts) + '</b></div>' +
+        '<div class="todo-chip"><span>待处理工单</span><b>' + num(d.openTickets) + '</b></div>' +
+        '<div class="todo-chip"><span>纠错待审核</span><b>' + num(d.pendingCorrections) + '</b></div>' +
+      '</div>';
     return (
+      '<p class="page-note">指标由设备影子、观测、会话、语音、配额、订单与工单等业务表实时聚合；识别事件与开门会话按服务器自然日统计，佣金、配额与云成本按当前自然月统计。</p>' +
       '<div class="kpis">' +
-        '<div class="kpi"><div class="kpi__label">在线设备</div><div class="kpi__value">' + online + ' / ' + data.devices.length + '</div><div class="kpi__sub">USB 常供电，断电会告警</div></div>' +
-        '<div class="kpi"><div class="kpi__label">今日识别事件</div><div class="kpi__value">1,284</div><div class="kpi__sub">高置信静默入库 71%</div></div>' +
-        '<div class="kpi"><div class="kpi__label">待确认队列</div><div class="kpi__value">' + pending + '</div><div class="kpi__sub">中低置信度转入 App 确认</div></div>' +
-        '<div class="kpi"><div class="kpi__label">未处理告警</div><div class="kpi__value">' + alerts + '</div><div class="kpi__sub">忘关门、停电、镜头油污</div></div>' +
+        '<div class="kpi"><div class="kpi__label">在线设备</div><div class="kpi__value">' + num(d.onlineDevices) + ' / ' + num(d.deviceTotal) + '</div><div class="kpi__sub">绑定设备 ' + num(d.boundDevices) + ' 台 · 活跃家庭 ' + num(d.activeHomes) + ' 户</div></div>' +
+        '<div class="kpi"><div class="kpi__label">今日识别事件</div><div class="kpi__value">' + num(d.todayEvents) + '</div><div class="kpi__sub">高置信静默入库 ' + esc(d.silentRate || '0%') + '（' + num(d.silentEvents) + ' 条）</div></div>' +
+        '<div class="kpi"><div class="kpi__label">待确认队列</div><div class="kpi__value">' + num(d.pending) + '</div><div class="kpi__sub">中低置信度转入 App 确认</div></div>' +
+        '<div class="kpi"><div class="kpi__label">未处理告警</div><div class="kpi__value">' + num(d.alerts) + '</div><div class="kpi__sub">忘关门、停电</div></div>' +
       '</div>' +
       '<div class="kpis" style="margin-top:14px">' +
-        '<div class="kpi"><div class="kpi__label">户均云成本</div><div class="kpi__value">' + avgCost + ' 元</div><div class="kpi__sub">目标 ≤4 元，上限 5 元</div></div>' +
-        '<div class="kpi"><div class="kpi__label">有效订阅</div><div class="kpi__value">' + data.subscriptions.filter(function (s) { return s.status === '有效'; }).length + '</div><div class="kpi__sub">第 2 年起 89.9 元/年</div></div>' +
-        '<div class="kpi"><div class="kpi__label">本月佣金</div><div class="kpi__value">' + commission + ' 元</div><div class="kpi__sub">跳转下单并核销后归因</div></div>' +
-        '<div class="kpi"><div class="kpi__label">待处理工单</div><div class="kpi__value">' + data.tickets.filter(function (t) { return t.status !== '已完成'; }).length + '</div><div class="kpi__sub">安装失败可走全额退</div></div>' +
+        '<div class="kpi"><div class="kpi__label">户均云成本</div><div class="kpi__value">' + num(d.avgCost).toFixed(1) + ' 元</div><div class="kpi__sub">目标 ≤' + costTarget + ' 元，上限 ' + costLimit + ' 元</div></div>' +
+        '<div class="kpi"><div class="kpi__label">有效订阅</div><div class="kpi__value">' + num(d.validSubscriptions) + '</div><div class="kpi__sub">第 2 年起 89.9 元/年</div></div>' +
+        '<div class="kpi"><div class="kpi__label">本月佣金</div><div class="kpi__value">' + num(d.commission).toFixed(1) + ' 元</div><div class="kpi__sub">本月订单 ' + num(d.monthOrders) + ' 笔 · 跳转下单并核销后归因</div></div>' +
+        '<div class="kpi"><div class="kpi__label">待处理工单</div><div class="kpi__value">' + num(d.openTickets) + '</div><div class="kpi__sub">安装失败可走全额退</div></div>' +
       '</div>' +
       '<div class="kpis" style="margin-top:14px">' +
-        '<div class="kpi"><div class="kpi__label">今日开门会话</div><div class="kpi__value">' + data.sessions.length + '</div><div class="kpi__sub">一次开门到关门记一条会话</div></div>' +
-        '<div class="kpi"><div class="kpi__label">异常会话</div><div class="kpi__value">' + data.sessions.filter(function (s) { return /上传超时|失败/.test(s.status); }).length + '</div><div class="kpi__sub">上传超时或处理失败可补偿</div></div>' +
-        '<div class="kpi"><div class="kpi__label">今日语音交互</div><div class="kpi__value">' + data.voices.length + '</div><div class="kpi__sub">只保留转写、意图和时延</div></div>' +
-        '<div class="kpi"><div class="kpi__label">管道积压</div><div class="kpi__value">' + data.pipeline.queue + '</div><div class="kpi__sub">当前模型 ' + esc(data.pipeline.model) + '</div></div>' +
+        '<div class="kpi"><div class="kpi__label">今日开门会话</div><div class="kpi__value">' + num(d.todaySessions) + '</div><div class="kpi__sub">累计 ' + num(d.totalSessions) + ' 条 · 一次开门到关门记一条</div></div>' +
+        '<div class="kpi"><div class="kpi__label">异常会话</div><div class="kpi__value">' + num(d.abnormalSessions) + '</div><div class="kpi__sub">今日上传超时或处理失败可补偿</div></div>' +
+        '<div class="kpi"><div class="kpi__label">今日语音交互</div><div class="kpi__value">' + num(d.todayVoices) + '</div><div class="kpi__sub">累计 ' + num(d.totalVoices) + ' 条 · 只保留转写、意图和时延</div></div>' +
+        '<div class="kpi"><div class="kpi__label">管道积压</div><div class="kpi__value">' + num(d.pipelineQueue) + '</div><div class="kpi__sub">当前模型 ' + esc(d.model || '—') + '</div></div>' +
+      '</div>' +
+      '<div class="kpis" style="margin-top:14px">' +
+        '<div class="kpi"><div class="kpi__label">绑定设备</div><div class="kpi__value">' + num(d.boundDevices) + ' / ' + num(d.deviceTotal) + '</div><div class="kpi__sub">全部设备 ' + num(d.deviceTotal) + ' 台</div></div>' +
+        '<div class="kpi"><div class="kpi__label">活跃家庭</div><div class="kpi__value">' + num(d.activeHomes) + '</div><div class="kpi__sub">至少绑定一台设备的家庭</div></div>' +
+        '<div class="kpi"><div class="kpi__label">纠错待审核</div><div class="kpi__value">' + num(d.pendingCorrections) + '</div><div class="kpi__sub">用户纠错回流待处理</div></div>' +
+        '<div class="kpi"><div class="kpi__label">配额消耗</div><div class="kpi__value">' + num(d.quotaUsagePct) + '%</div><div class="kpi__sub">识别 ' + num(d.quotaRecog) + ' · 语音 ' + num(d.quotaAsr) + ' · 菜谱 ' + num(d.quotaRecipe) + '</div></div>' +
       '</div>' +
       '<div class="grid-2">' +
-        '<div class="card"><h3>近 7 日识别量</h3><div class="bars">' + bars + '</div><div class="legend"><span>周一至周日</span><span>含静默入库与待确认</span></div></div>' +
-        '<div class="card"><h3>今日待办</h3>' +
-          data.alerts.filter(function (a) { return a.status !== '已关闭'; }).slice(0, 4).map(function (a) {
-            return '<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eef2f7;font-size:13px"><span>' + esc(a.device + ' · ' + a.type) + '</span>' + statusTag(a.level) + '</div>';
-          }).join('') +
+        '<div class="card"><h3>近 7 日识别量</h3><div class="bars">' + bars + '</div>' + axis + '<div class="legend"><span>' + esc(weekRange) + '</span><span>含静默入库与待确认</span></div></div>' +
+        '<div class="card"><h3>今日待办</h3>' + todoChips +
+          '<h3 style="margin-top:14px;font-size:14px">未处理告警</h3>' + alertRows +
         '</div>' +
-      '</div>'
+      '</div>' +
+      (d.updatedAt ? '<div class="page-note" style="margin-top:10px">数据更新时间：' + esc(d.updatedAt) + '</div>' : '')
     );
   }
 
@@ -821,7 +845,6 @@
       if (!textHit(item.user, 'user')) return false;
       if (!selectHit(item.city, 'city')) return false;
       if (!selectHit(item.online ? 'online' : 'offline', 'online')) return false;
-      if (!selectHit(item.lens, 'lens')) return false;
       if (!selectHit(item.firmware, 'firmware')) return false;
       if (qv('alert', 'all') === 'yes' && !(item.alerts > 0)) return false;
       if (qv('alert', 'all') === 'no' && item.alerts > 0) return false;
@@ -837,11 +860,11 @@
       }
       const bindTag = item.status === 'unbound' ? statusTag('已解绑') : item.status === 'revoked' ? statusTag('已吊销') : '';
       const alertTag = item.alerts > 0 ? statusTag('告警 ' + item.alerts) : '';
-      return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.name) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.city) + '</td><td>' + statusTag(item.online ? '在线' : '离线') + bindTag + alertTag + '</td><td>' + esc(item.lens) + '</td><td>' + esc(item.firmware) + '</td><td>' + esc(item.lastEvent) + '</td><td>' +
+      return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.name) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.city) + '</td><td>' + statusTag(item.online ? '在线' : '离线') + bindTag + alertTag + '</td><td>' + esc(item.firmware) + '</td><td>' + esc(item.lastEvent) + '</td><td>' +
         actionMenu('device:' + item.deviceId, actions) +
         '</td></tr>';
     });
-    return '<p class="page-note">设备中心看供电、WiFi、镜头洁净度、门状态和固件，不展示冰箱实时画面。</p>' +
+    return '<p class="page-note">设备中心看供电、WiFi、门状态和固件，不展示冰箱实时画面。</p>' +
       queryBar([
         { key: 'id', label: '设备号', placeholder: '请输入设备号' },
         { key: 'name', label: '设备名称', placeholder: '请输入设备名称' },
@@ -860,12 +883,6 @@
           { value: 'online', label: '在线' },
           { value: 'offline', label: '离线' },
         ] },
-        { key: 'lens', label: '镜头洁净度', type: 'select', options: [
-          { value: 'all', label: '全部镜头' },
-          { value: '洁净', label: '洁净' },
-          { value: '轻微油污', label: '轻微油污' },
-          { value: '需清洁', label: '需清洁' },
-        ] },
         { key: 'firmware', label: '固件版本', type: 'select', options: [{ value: 'all', label: '全部固件' }].concat((data.ota || []).map(function (v) { return { value: v.version, label: v.version }; })) },
         { key: 'alert', label: '告警情况', type: 'select', options: [
           { value: 'all', label: '全部设备' },
@@ -873,7 +890,7 @@
           { value: 'no', label: '无告警' },
         ] },
       ], list.length, '搜索设备号、名称或用户') +
-      table(['设备号', '设备名称', '所属账号', '用户 ID', '城市', '状态', '镜头', '固件', '最近事件', '操作'], rows);
+      table(['设备号', '设备名称', '所属账号', '用户 ID', '城市', '状态', '固件', '最近事件', '操作'], rows);
   }
 
   function checkText(ok) {
@@ -1076,6 +1093,7 @@
           { value: '已写回食材状态', label: '已写回食材状态' },
           { value: '等待口头确认', label: '等待口头确认' },
           { value: '清单已更新', label: '清单已更新' },
+          { value: '已答复', label: '已答复' },
           { value: '已播报', label: '已播报' },
           { value: '配额降级', label: '配额降级' },
           { value: '指令已下发', label: '指令已下发' },
@@ -1165,8 +1183,6 @@
         { value: 'all', label: '全部类型' },
         { value: '忘关门', label: '忘关门' },
         { value: '停电', label: '停电' },
-        { value: '镜头油污', label: '镜头油污' },
-        { value: '异常开门', label: '异常开门' },
       ] },
       { key: 'level', label: '级别', type: 'select', options: [
         { value: 'all', label: '全部级别' },
@@ -1731,14 +1747,12 @@
             '<h3>识别与告警</h3>' +
             '<div class="setting-row"><div><strong>忘关门提醒</strong><span>冷藏门开启 90 秒后告警，关闭后不再产生忘关门告警</span></div>' + settingSwitch('doorAlert', conf.doorAlert) + '</div>' +
             '<div class="setting-row"><div><strong>停电告警</strong><span>设备断电后通知运营和用户，恢复供电自动关闭告警</span></div>' + settingSwitch('powerAlert', conf.powerAlert) + '</div>' +
-            '<div class="setting-row"><div><strong>镜头洁净度提醒</strong><span>可用率下降时提示清洁镜头</span></div>' + settingSwitch('lensAlert', conf.lensAlert) + '</div>' +
             '<div class="setting-row"><div><strong>夜间静音</strong><span>22:00 到次日 07:00 降低主动播报频率</span></div>' + settingSwitch('nightQuiet', conf.nightQuiet) + '</div>' +
             '<div class="setting-row"><div><strong>置信度分层</strong><span>高于 ' + esc(high) + '% 静默入库，' + esc(mid) + '% 到 ' + esc(high) + '% 开口确认，低于 ' + esc(mid) + '% 进入待确认队列</span></div></div>' +
           '</div>' +
           '<div class="card">' +
             '<h3>隐私与安全</h3>' +
             '<div class="setting-row"><div><strong>识别后删除片段</strong><span>事件片段抽帧识别后立即删除原片，关闭后保留可回看</span></div>' + settingSwitch('clipDelete', conf.clipDelete) + '</div>' +
-            '<div class="setting-row"><div><strong>亲情守护仅结构化信号</strong><span>只返回有更新或长期未更新，不提供谁拿了什么；关闭后返回最近识别摘要</span></div>' + settingSwitch('careSignalOnly', conf.careSignalOnly) + '</div>' +
             '<div class="setting-row"><div><strong>实时画面</strong><span>后台不提供冰箱连续影像直播</span></div><span class="tag tag--mute">已关闭</span></div>' +
             '<div class="setting-row"><div><strong>人脸识别</strong><span>不做身份识别，也不记录取放人</span></div><span class="tag tag--mute">已关闭</span></div>' +
           '</div>' +
@@ -1772,6 +1786,36 @@
         '</select>' +
       '</div>'
     );
+  }
+
+  function renderDeviceSettings(settings) {
+    if (!settings) return '';
+    const categories = Array.isArray(settings.categories) && settings.categories.length
+      ? settings.categories
+      : [{
+          key: 'legacy',
+          name: '设备设置',
+          items: [
+            { key: 'broadcast', label: '播报', value: settings.broadcast },
+            { key: 'nightMute', label: '夜间静音', value: settings.nightMute ? '开启' : '关闭' },
+            { key: 'alertDoor', label: '忘关门提醒', value: settings.alertDoor ? '开启' : '关闭' },
+            { key: 'alertPower', label: '停电提醒', value: settings.alertPower ? '开启' : '关闭' },
+            { key: 'imageConsent', label: '开关门时识别食材', value: settings.imageConsent ? '开启' : '关闭' },
+            { key: 'voiceConsent', label: '语音上云解析', value: settings.voiceConsent ? '开启' : '关闭' },
+            { key: 'roommateAck', label: '查看同住人告知', value: settings.roommateAck ? '已告知' : '未告知' },
+          ],
+        }];
+    return categories.map(function (group) {
+      const items = (group.items || []).map(function (entry) {
+        return '<span>' + esc(entry.label) + '</span><div>' + esc(entry.value) + '</div>';
+      }).join('');
+      return (
+        '<div class="setting-group">' +
+          '<div class="setting-group__title">' + esc(group.name) + '</div>' +
+          '<div class="kv">' + items + '</div>' +
+        '</div>'
+      );
+    }).join('');
   }
 
   function renderConfirmModal() {
@@ -1879,7 +1923,6 @@
           '<span>在线</span><div>' + (item.online ? '在线' : '离线') + '</div>' +
           '<span>供电</span><div>' + esc(item.power) + '</div>' +
           '<span>WiFi</span><div>' + esc(item.wifi) + '</div>' +
-          '<span>镜头</span><div>' + esc(item.lens) + '</div>' +
           '<span>门状态</span><div>' + esc(item.door) + '</div>' +
           '<span>固件</span><div>' + esc(item.firmware) + '</div>' +
           '<span>最近事件</span><div>' + esc(item.lastEvent) + '</div>' +
@@ -1889,17 +1932,8 @@
               '<span>最近心跳</span><div>' + esc(shadow.heartbeat) + '</div>' +
               '<span>最近会话</span><div>' + esc(shadow.lastSession) + '</div>'
             : '') +
-          (item.settings
-            ? '<span>播报</span><div>' + esc(item.settings.broadcast) + '</div>' +
-              '<span>夜间静音</span><div>' + (item.settings.nightMute ? '开启' : '关闭') + '</div>' +
-              '<span>忘关门提醒</span><div>' + (item.settings.alertDoor ? '开启' : '关闭') + '</div>' +
-              '<span>停电提醒</span><div>' + (item.settings.alertPower ? '开启' : '关闭') + '</div>' +
-              '<span>异常开门提醒</span><div>' + (item.settings.alertAbnormal ? '开启' : '关闭') + '</div>' +
-              '<span>食材识别同意</span><div>' + (item.settings.imageConsent ? '开启' : '关闭') + '</div>' +
-              '<span>语音上云同意</span><div>' + (item.settings.voiceConsent ? '开启' : '关闭') + '</div>' +
-              '<span>同住人告知</span><div>' + (item.settings.roommateAck ? '已告知' : '未告知') + '</div>'
-            : '') +
-        '</div>';
+        '</div>' +
+        renderDeviceSettings(item.settings);
       actions = (hasPerm(PERM.DEVICE_DELETE)
           ? '<button class="btn btn--danger-ghost drawer__delete" data-delete="device" data-id="' + item.deviceId + '" data-label="' + esc(item.name || item.id) + '">删除设备</button>'
           : '') +

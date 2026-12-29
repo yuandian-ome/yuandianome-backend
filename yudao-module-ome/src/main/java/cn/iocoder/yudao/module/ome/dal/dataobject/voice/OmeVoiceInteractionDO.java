@@ -18,6 +18,8 @@ public class OmeVoiceInteractionDO extends TenantBaseDO {
 
     @TableId
     private Long id;
+    /** 发起提问时所在家庭编号（小程序/视频识别记录用于按家庭筛选消息） */
+    private Long homeId;
     private Long deviceId;
     private Long sessionId;
     /** 说话人（发起账号）编号 */

@@ -17,7 +17,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 import static cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId;
@@ -33,12 +32,6 @@ public class AppOmeGuardController {
     @Resource
     private OmeReportService reportService;
 
-    @GetMapping("/care/summary")
-    @Operation(summary = "亲情守护结构化摘要，不下发视频")
-    public CommonResult<Map<String, Object>> careSummary(@RequestParam(value = "homeId", required = false) Long homeId) {
-        return success(guardService.careSummary(getLoginUserId(), homeId));
-    }
-
     @GetMapping("/alerts")
     @Operation(summary = "安全/效期/亲情告警")
     public CommonResult<List<OmeAlertEventDO>> alerts(@RequestParam(value = "homeId", required = false) Long homeId,
@@ -47,15 +40,11 @@ public class AppOmeGuardController {
         return success(guardService.listAlerts(getLoginUserId(), homeId, since));
     }
 
-    @GetMapping("/reports/weekly")
-    @Operation(summary = "饮食周报")
-    public CommonResult<OmeReportDO> weekly(@RequestParam(value = "homeId", required = false) Long homeId) {
-        return success(reportService.getLatest(getLoginUserId(), homeId, "weekly"));
+    @GetMapping("/reports")
+    @Operation(summary = "饮食报告（周 / 月 / 年）")
+    public CommonResult<OmeReportDO> report(@RequestParam(value = "homeId", required = false) Long homeId,
+                                            @RequestParam(value = "period", required = false, defaultValue = "week") String period) {
+        return success(reportService.getLatest(getLoginUserId(), homeId, period));
     }
 
-    @GetMapping("/reports/monthly")
-    @Operation(summary = "浪费月报")
-    public CommonResult<OmeReportDO> monthly(@RequestParam(value = "homeId", required = false) Long homeId) {
-        return success(reportService.getLatest(getLoginUserId(), homeId, "monthly"));
-    }
 }

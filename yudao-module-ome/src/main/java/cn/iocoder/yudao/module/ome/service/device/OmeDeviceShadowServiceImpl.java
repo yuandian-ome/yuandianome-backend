@@ -9,12 +9,14 @@ import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceDO;
 import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceShadowMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeInstallCheckMapper;
+import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
 import cn.iocoder.yudao.module.ome.service.home.OmeHomeService;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -33,6 +35,8 @@ public class OmeDeviceShadowServiceImpl implements OmeDeviceShadowService {
     private OmeDeviceMapper deviceMapper;
     @Resource
     private OmeHomeService homeService;
+    @Resource
+    private OmeProperties omeProperties;
 
     private void validateDeviceAccess(Long userId, Long deviceId) {
         OmeDeviceDO device = deviceMapper.selectById(deviceId);
@@ -68,6 +72,34 @@ public class OmeDeviceShadowServiceImpl implements OmeDeviceShadowService {
     }
 
     @Override
+    public boolean isOnline(OmeDeviceDO device, OmeDeviceShadowDO shadow) {
+        // 唯一真相源：设备影子。shadow.online 只在 markHeartbeat / markOffline 维护；
+        // 超时判定统一由 heartbeatTimeoutSeconds 控制，不再参考设备主表的冗余在线列。
+        if (shadow == null || !Boolean.TRUE.equals(shadow.getOnline())) {
+            return false;
+        }
+        LocalDateTime last = shadow.getLastHeartbeatAt();
+        if (last == null) {
+            return true;
+        }
+        return Duration.between(last, LocalDateTime.now()).getSeconds() <= heartbeatTimeoutSeconds();
+    }
+
+    @Override
+    public int heartbeatTimeoutSeconds() {
+        Integer timeout = omeProperties.getDevice().getHeartbeatTimeoutSeconds();
+        return timeout == null || timeout <= 0 ? 120 : timeout;
+    }
+
+    @Override
+    public long heartbeatAgeSeconds(OmeDeviceShadowDO shadow) {
+        if (shadow == null || shadow.getLastHeartbeatAt() == null) {
+            return -1L;
+        }
+        return Math.max(0L, Duration.between(shadow.getLastHeartbeatAt(), LocalDateTime.now()).getSeconds());
+    }
+
+    @Override
     public List<OmeDeviceShadowDO> listOnlineShadows() {
         return shadowMapper.selectList(new LambdaQueryWrapperX<OmeDeviceShadowDO>()
                 .eq(OmeDeviceShadowDO::getOnline, true));
@@ -75,7 +107,8 @@ public class OmeDeviceShadowServiceImpl implements OmeDeviceShadowService {
 
     @Override
     public void markHeartbeat(Long deviceId, String doorState, String powerSource, Integer battery, String reportedJson,
-                              Integer wifiRssi) {
+                              Integer wifiRssi, Integer tofCm, String firmware,
+                              Integer storagePct, String cameraStatus, String micStatus, String speakerStatus) {
         OmeDeviceShadowDO shadow = getOrCreateShadow(deviceId);
         OmeDeviceShadowDO update = new OmeDeviceShadowDO();
         update.setId(shadow.getId());
@@ -93,16 +126,51 @@ public class OmeDeviceShadowServiceImpl implements OmeDeviceShadowService {
         if (wifiRssi != null) {
             update.setWifiRssi(wifiRssi);
         }
+        if (tofCm != null) {
+            update.setTofCm(tofCm);
+        }
+        if (storagePct != null) {
+            update.setStoragePct(Math.max(0, Math.min(100, storagePct)));
+        }
+        String camera = normalizeQuality(cameraStatus, true);
+        if (camera != null) {
+            update.setCameraStatus(camera);
+        }
+        String mic = normalizeQuality(micStatus, false);
+        if (mic != null) {
+            update.setMicStatus(mic);
+        }
+        String speaker = normalizeQuality(speakerStatus, false);
+        if (speaker != null) {
+            update.setSpeakerStatus(speaker);
+        }
         if (reportedJson != null) {
             update.setReportedJson(reportedJson);
         }
         update.setVersion(shadow.getVersion() == null ? 1 : shadow.getVersion() + 1);
         shadowMapper.updateById(update);
-        // 设备有心跳上报即视为在线，同步更新设备主表，避免设备列表与影子状态不一致
-        OmeDeviceDO deviceUpdate = new OmeDeviceDO();
-        deviceUpdate.setId(deviceId);
-        deviceUpdate.setOnline(true);
-        deviceMapper.updateById(deviceUpdate);
+        // 固件版本仍落在设备主表；在线状态只由影子维护，不再双写设备主表
+        if (cn.hutool.core.util.StrUtil.isNotBlank(firmware)) {
+            OmeDeviceDO deviceUpdate = new OmeDeviceDO();
+            deviceUpdate.setId(deviceId);
+            deviceUpdate.setFirmware(firmware.trim());
+            deviceMapper.updateById(deviceUpdate);
+        }
+    }
+
+    /** 白名单归一化设备上报的状态枚举，阻止未知值写入影子。 */
+    private String normalizeQuality(String value, boolean allowDirty) {
+        if (value == null) {
+            return null;
+        }
+        String code = value.trim().toLowerCase();
+        if ("normal".equals(code) || "abnormal".equals(code) || "unknown".equals(code)) {
+            return code;
+        }
+        if (allowDirty && "dirty".equals(code)) {
+            return code;
+        }
+        return null;
     }
 
     @Override
@@ -113,10 +181,6 @@ public class OmeDeviceShadowServiceImpl implements OmeDeviceShadowService {
         update.setOnline(false);
         update.setVersion(shadow.getVersion() == null ? 1 : shadow.getVersion() + 1);
         shadowMapper.updateById(update);
-        OmeDeviceDO deviceUpdate = new OmeDeviceDO();
-        deviceUpdate.setId(deviceId);
-        deviceUpdate.setOnline(false);
-        deviceMapper.updateById(deviceUpdate);
     }
 
     @Override

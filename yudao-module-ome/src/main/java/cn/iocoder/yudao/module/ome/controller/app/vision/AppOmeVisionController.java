@@ -17,6 +17,7 @@ import cn.iocoder.yudao.module.ome.dal.mysql.session.OmeFridgeSessionMapper;
 import cn.iocoder.yudao.module.ome.enums.OmeSessionStatusEnum;
 import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
 import cn.iocoder.yudao.module.ome.service.clarify.OmeClarificationService;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceSettingService;
 import cn.iocoder.yudao.module.ome.service.inventory.OmeInventoryBeliefService;
 import cn.iocoder.yudao.module.ome.service.vision.OmeVisionRecognitionService;
 import cn.iocoder.yudao.module.ome.service.vision.OmeVisionVoiceService;
@@ -77,6 +78,8 @@ public class AppOmeVisionController {
     private OmeInventoryBeliefService inventoryBeliefService;
     @Resource
     private OmeClarificationService clarificationService;
+    @Resource
+    private OmeDeviceSettingService deviceSettingService;
 
     @PostMapping("/start")
     @PermitAll
@@ -90,6 +93,10 @@ public class AppOmeVisionController {
         OmeDeviceDO device = deviceMapper.selectBoundBySn(req.getDeviceSn().trim());
         if (device == null) {
             return CommonResult.error(404, "device not found or not bound");
+        }
+        // 设备设置「基本功能 -> 开关门时识别食材」关闭后拒绝开启视觉识别会话
+        if (!deviceSettingService.isImageConsentEnabled(device.getId())) {
+            return CommonResult.error(403, "已关闭开关门时识别食材，无法开始识别");
         }
         String sessionNo;
         String requestId = StrUtil.trim(req.getRequestId());

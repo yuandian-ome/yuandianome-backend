@@ -33,7 +33,6 @@ public class OmeDeviceDO extends TenantBaseDO {
     private String wifiSsid;
     /** 配网状态：unprovisioned / provisioned */
     private String provisionStatus;
-    private Boolean online;
     private Boolean homeDisplay;
     private String sn;
     private String firmware;
