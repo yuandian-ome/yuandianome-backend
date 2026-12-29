@@ -19,7 +19,15 @@ public class AppOmeOrderRespVO {
     private String status;
     private BigDecimal amount;
     private BigDecimal freight;
+    private BigDecimal discountAmount;
+    private Long couponId;
+    private String couponTitle;
     private Long addressId;
+    private String receiverName;
+    private String receiverMobile;
+    private String receiverAddress;
+    private String jumpStatus;
+    private String verifyStatus;
     private String itemsText;
     private LocalDateTime createTime;
     private List<AppOmeOrderItemRespVO> items;

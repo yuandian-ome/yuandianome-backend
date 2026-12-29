@@ -449,6 +449,13 @@ yudao:
 
 # 小鲜管家云端：控制面 / 数据面 / 语音面 / 应用面
 ome:
+  debug:
+    # 调试模拟设备保活：微信开发者工具添加的 Ome-DEV- 前缀设备没有真实硬件心跳，
+    # 线上/本地均需由 Watchdog 定时续期，否则 120 秒后会被心跳超时巡检置为离线且无法恢复在线。
+    # 仅命中模拟设备前缀，不影响真实硬件；可用 OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED=false 关闭。
+    mock-device-online:
+      enabled: ${OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED:true}
+      sn-prefix: ${OME_DEBUG_MOCK_DEVICE_SN_PREFIX:Ome-DEV-}
   device:
     ingest-secret: ${OME_DEVICE_INGEST_SECRET:}
   media:

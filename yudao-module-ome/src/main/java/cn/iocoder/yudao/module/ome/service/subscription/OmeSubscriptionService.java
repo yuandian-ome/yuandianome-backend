@@ -37,4 +37,14 @@ public interface OmeSubscriptionService {
      */
     boolean hasDeviceFeature(Long userId, Long deviceId, String featureCode);
 
+    /**
+     * 可开通的订阅方案及包含的订阅项目。
+     */
+    List<SubscriptionPlanCatalog.Plan> getPlans();
+
+    /**
+     * 开通 / 续费订阅：写入订阅与订阅项目并立即生效（当前为演示支付）。
+     */
+    OmeSubscriptionDO orderSubscription(Long userId, String planCode);
+
 }

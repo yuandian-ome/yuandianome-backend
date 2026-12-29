@@ -6,6 +6,8 @@ import cn.iocoder.yudao.module.ome.dal.dataobject.session.OmeFridgeSessionDO;
 import org.apache.ibatis.annotations.Mapper;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 @Mapper
@@ -13,6 +15,14 @@ public interface OmeFridgeSessionMapper extends BaseMapperX<OmeFridgeSessionDO> 
 
     default OmeFridgeSessionDO selectBySessionNo(String sessionNo) {
         return selectOne(OmeFridgeSessionDO::getSessionNo, sessionNo);
+    }
+
+    default List<OmeFridgeSessionDO> selectListBySessionNos(Collection<String> sessionNos) {
+        if (sessionNos == null || sessionNos.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return selectList(new LambdaQueryWrapperX<OmeFridgeSessionDO>()
+                .in(OmeFridgeSessionDO::getSessionNo, sessionNos));
     }
 
     default OmeFridgeSessionDO selectByDeviceIdAndRequestId(Long deviceId, String requestId) {

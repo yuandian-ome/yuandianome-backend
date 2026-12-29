@@ -106,6 +106,34 @@ mvn clean install "-Dmaven.test.skip=true"
 
 请求头需要带租户：`tenant-id: 1`。登录后还需带 `Authorization: Bearer <token>`。
 
+## 微信开发者工具调试配置
+
+配合小程序端 `yuandianome-client/config.js` 使用，仅针对微信开发者工具联调，真机不受影响。
+
+### 调试 admin 登录（`local` profile）
+
+`application-local.yaml` 中配置 `ome.debug.admin-login.*`（生产 `application.yaml` 不配置，代码默认 `enabled=false`）：
+
+| 配置项 | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `ome.debug.admin-login.enabled` | `OME_DEBUG_ADMIN_LOGIN_ENABLED` | `true`（仅 `local`） | 是否允许约定登录码直接登录调试账号 |
+| `ome.debug.admin-login.login-code` | `OME_DEBUG_ADMIN_LOGIN_CODE` | `devtools-admin` | 约定登录码，需与前端 `DEBUG_ADMIN_LOGIN_CODE` 一致 |
+| `ome.debug.admin-login.mobile` | `OME_DEBUG_ADMIN_LOGIN_MOBILE` | `19900001000` | 调试 admin 会员手机号，不存在时首次登录自动创建 |
+| `ome.debug.admin-login.nickname` | `OME_DEBUG_ADMIN_LOGIN_NICKNAME` | `admin` | 调试 admin 会员昵称 |
+
+开启后，`POST /app-api/member/auth/weixin-mini-app-login` 传入 `loginCode=devtools-admin` 时不调用真实 `wx.login`，直接登录上述固定 `admin` 调试会员账号。小程序端对应 `config.js` 的 `DEBUG_MODE_IN_DEVTOOLS=true`（仅开发者工具内生效，真机不受影响）。
+
+### 模拟设备保活
+
+`application.yaml` 中配置 `ome.debug.mock-device-online.*`，心跳巡检任务会为模拟设备自动续期心跳，避免被心跳超时巡检置为离线：
+
+| 配置项 | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `ome.debug.mock-device-online.enabled` | `OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED` | `true` | 是否定时续期模拟设备心跳，生产可设为 `false` 关闭 |
+| `ome.debug.mock-device-online.sn-prefix` | `OME_DEBUG_MOCK_DEVICE_SN_PREFIX` | `Ome-DEV-` | 只对 SN 以该前缀开头的已绑定模拟设备生效，不影响真实硬件 |
+
+小程序端在开发者工具「添加设备」页会自动提供模拟设备 `YuanDianOme-DEV`（生成 SN 以 `Ome-DEV-` 开头），免 WiFi 配网直接创建设备。
+
 ## 核心接口
 
 小程序登录走会员模块：
@@ -113,8 +141,8 @@ mvn clean install "-Dmaven.test.skip=true"
 - `POST /app-api/member/auth/login` 手机号 + 密码
 - `POST /app-api/member/auth/sms-login` 短信登录
 - `POST /app-api/member/auth/weixin-mini-app-login` 微信小程序登录
-  - 本地调试（`local` profile）约定：`loginCode=devtools-admin` 时直接登录自动创建的 `admin` 调试会员（`19900001000`），可通过 `ome.debug.admin-login.*` 配置，生产环境默认关闭
-  - 本地调试（`local` profile）模拟设备保活：`ome.debug.mock-device-online.enabled=true` 时，心跳巡检任务会对序列号以 `Ome-DEV-` 开头的已绑定模拟设备自动续期心跳，使其保持在线；生产环境默认关闭
+  - 本地调试（`local` profile）约定：`loginCode=devtools-admin` 时直接登录自动创建的 `admin` 调试会员（`19900001000`），可通过 `ome.debug.admin-login.*` 配置，生产环境默认关闭（详见「微信开发者工具调试配置」）
+  - 模拟设备保活：`ome.debug.mock-device-online.enabled=true` 时，心跳巡检任务会对序列号以 `Ome-DEV-` 开头的已绑定模拟设备自动续期心跳，使其保持在线；`application.yaml` 默认开启，生产可通过 `OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED=false` 关闭（详见「微信开发者工具调试配置」）
 
 家庭与设备：
 
@@ -128,6 +156,8 @@ mvn clean install "-Dmaven.test.skip=true"
 - `POST /app-api/ome/device/events` 设备事件，Header `X-Ome-Device-Secret`
 - `POST /app-api/ome/media/upload-intent`
 - `POST /app-api/ome/media/callback`
+- `GET /app-api/ome/media/list` 设备回放列表：按开门会话关联设备上传到回看服务的最终 MP4（每次开门一个视频）
+- `GET /app-api/ome/media/replay/{videoId}/stream` 开门录像回放代理（支持 Range，需登录）
 - `GET /app-api/ome/sessions/{id}`
 - `GET /app-api/ome/inventory?filter=expiring|pending`
 - `POST /app-api/ome/inventory/items`
@@ -151,6 +181,7 @@ mvn clean install "-Dmaven.test.skip=true"
 
 - `GET /app-api/ome/alerts`
 - `GET /app-api/ome/reports?period=week|month|year` 饮食报告（周/月/年）
+- `GET /app-api/ome/reports?period=custom&startDate=yyyy-MM-dd&endDate=yyyy-MM-dd` 饮食报告（自定义时间段，结束日期不晚于今天，最长 366 天）
 - `GET /app-api/ome/subscription`
 
 ## 后续可按需迁移的芋道模块

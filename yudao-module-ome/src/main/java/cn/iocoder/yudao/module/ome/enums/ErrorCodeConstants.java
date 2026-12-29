@@ -25,6 +25,17 @@ public interface ErrorCodeConstants {
     ErrorCode FRIDGE_MODEL_NOT_EXISTS = new ErrorCode(1_020_002_001, "冰箱型号不存在");
 
     ErrorCode ORDER_NOT_EXISTS = new ErrorCode(1_020_003_000, "订单不存在");
+    ErrorCode ORDER_ITEMS_EMPTY = new ErrorCode(1_020_003_001, "请选择要下单的商品");
+    ErrorCode ORDER_ADDRESS_REQUIRED = new ErrorCode(1_020_003_002, "请选择收货地址");
+    ErrorCode ORDER_ADDRESS_NOT_EXISTS = new ErrorCode(1_020_003_003, "收货地址不存在");
+    ErrorCode ORDER_PLATFORM_UNSUPPORTED = new ErrorCode(1_020_003_004, "暂不支持该买菜平台");
+    ErrorCode ORDER_STATUS_INVALID = new ErrorCode(1_020_003_005, "当前订单状态不支持该操作");
+    ErrorCode COUPON_NOT_EXISTS = new ErrorCode(1_020_003_010, "优惠券不存在");
+    ErrorCode COUPON_NOT_AVAILABLE = new ErrorCode(1_020_003_011, "优惠券不可用");
+    ErrorCode COUPON_PLATFORM_MISMATCH = new ErrorCode(1_020_003_012, "优惠券不适用于该平台");
+    ErrorCode COUPON_THRESHOLD_NOT_MET = new ErrorCode(1_020_003_013, "未达到优惠券使用门槛");
+    ErrorCode COUPON_TEMPLATE_NOT_EXISTS = new ErrorCode(1_020_003_014, "优惠券活动不存在");
+    ErrorCode COUPON_ALREADY_CLAIMED = new ErrorCode(1_020_003_015, "该优惠券已领取");
 
     ErrorCode SESSION_NOT_EXISTS = new ErrorCode(1_020_004_000, "开门会话不存在");
     ErrorCode SESSION_ZONE_UNSUPPORTED = new ErrorCode(1_020_004_001, "冷冻区不采集、不识别");
@@ -45,6 +56,8 @@ public interface ErrorCodeConstants {
     ErrorCode PIPELINE_JOB_NOT_EXISTS = new ErrorCode(1_020_008_004, "识别任务不存在");
     ErrorCode PIPELINE_DLQ_NOT_EXISTS = new ErrorCode(1_020_008_005, "死信任务不存在");
     ErrorCode SUBSCRIPTION_NOT_EXISTS = new ErrorCode(1_020_008_006, "订阅不存在");
+    ErrorCode SUBSCRIPTION_PLAN_NOT_EXISTS = new ErrorCode(1_020_008_007, "订阅方案不存在");
+    ErrorCode SUBSCRIPTION_DEVICE_REQUIRED = new ErrorCode(1_020_008_008, "请先添加并绑定设备后再开通订阅");
 
     ErrorCode ADMIN_ROLE_NOT_EXISTS = new ErrorCode(1_020_009_000, "角色不存在");
     ErrorCode ADMIN_ROLE_PROTECTED = new ErrorCode(1_020_009_001, "内置角色不允许在运营后台修改");
@@ -53,4 +66,10 @@ public interface ErrorCodeConstants {
     ErrorCode ADMIN_STAFF_NOT_EXISTS = new ErrorCode(1_020_009_004, "运营账号不存在");
     ErrorCode ADMIN_STAFF_PROTECTED = new ErrorCode(1_020_009_005, "超级管理员账号不允许在此修改或删除");
     ErrorCode ADMIN_STAFF_SELF_PROTECTED = new ErrorCode(1_020_009_006, "不能停用或删除当前登录账号");
+
+    ErrorCode PURCHASE_CONFIRM_NOT_EXISTS = new ErrorCode(1_020_010_000, "待确认的购买请求不存在");
+    ErrorCode PURCHASE_CONFIRM_ALREADY_HANDLED = new ErrorCode(1_020_010_001, "该购买请求已处理");
+    ErrorCode PURCHASE_CONFIRM_EXPIRED = new ErrorCode(1_020_010_002, "购买确认已过期，请重新发起");
+    ErrorCode PURCHASE_ITEMS_EMPTY = new ErrorCode(1_020_010_003, "没有需要加入购物车的食材");
+    ErrorCode SHOPPING_ITEM_NOT_EXISTS = new ErrorCode(1_020_010_004, "购物车食材不存在");
 }

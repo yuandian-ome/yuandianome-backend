@@ -37,6 +37,7 @@ import cn.iocoder.yudao.module.ome.dal.dataobject.order.OmeOrderItemDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.report.OmeReportDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.session.OmeFridgeSessionDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.setting.OmeUserSettingDO;
+import cn.iocoder.yudao.module.ome.dal.dataobject.commerce.OmePurchaseConfirmDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.commerce.OmeShoppingItemDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.commerce.OmeShoppingListDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.subscription.OmeEntitlementDO;
@@ -44,6 +45,7 @@ import cn.iocoder.yudao.module.ome.dal.dataobject.subscription.OmeSubscriptionDO
 import cn.iocoder.yudao.module.ome.dal.dataobject.subscription.OmeSubscriptionItemDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.voice.OmeVoiceInteractionDO;
 import cn.iocoder.yudao.module.ome.dal.mysql.clarify.OmeClarificationMapper;
+import cn.iocoder.yudao.module.ome.dal.mysql.commerce.OmePurchaseConfirmMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.commerce.OmeShoppingItemMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.commerce.OmeShoppingListMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceMapper;
@@ -172,6 +174,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
     @Resource private OmeReportMapper reportMapper;
     @Resource private OmeShoppingListMapper shoppingListMapper;
     @Resource private OmeShoppingItemMapper shoppingItemMapper;
+    @Resource private OmePurchaseConfirmMapper purchaseConfirmMapper;
     @Resource private MemberUserMapper memberUserMapper;
     @Resource private MemberUserService memberUserService;
     @Resource private SocialUserBindMapper socialUserBindMapper;
@@ -767,6 +770,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
                     .eq(OmeSubscriptionDO::getUserId, userId));
         }
         messageMapper.delete(new LambdaQueryWrapper<OmeMessageDO>().eq(OmeMessageDO::getUserId, userId));
+        purchaseConfirmMapper.delete(new LambdaQueryWrapper<OmePurchaseConfirmDO>().eq(OmePurchaseConfirmDO::getUserId, userId));
         ticketMapper.delete(new LambdaQueryWrapper<OmeTicketDO>().eq(OmeTicketDO::getUserId, userId));
         correctionMapper.delete(new LambdaQueryWrapper<OmeCorrectionDO>().eq(OmeCorrectionDO::getUserId, userId));
         voiceMapper.delete(new LambdaQueryWrapper<OmeVoiceInteractionDO>().eq(OmeVoiceInteractionDO::getUserId, userId));
@@ -858,6 +862,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             correctionMapper.delete(new LambdaQueryWrapper<OmeCorrectionDO>()
                     .in(OmeCorrectionDO::getBeliefId, beliefIds));
         }
+        purchaseConfirmMapper.delete(new LambdaQueryWrapper<OmePurchaseConfirmDO>().eq(OmePurchaseConfirmDO::getHomeId, homeId));
         List<OmeShoppingListDO> lists = shoppingListMapper.selectList(new LambdaQueryWrapper<OmeShoppingListDO>()
                 .eq(OmeShoppingListDO::getHomeId, homeId));
         if (CollUtil.isNotEmpty(lists)) {

@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -41,9 +42,16 @@ public class AppOmeGuardController {
     }
 
     @GetMapping("/reports")
-    @Operation(summary = "饮食报告（周 / 月 / 年）")
+    @Operation(summary = "饮食报告（周 / 月 / 年 / 自定义时间段）")
     public CommonResult<OmeReportDO> report(@RequestParam(value = "homeId", required = false) Long homeId,
-                                            @RequestParam(value = "period", required = false, defaultValue = "week") String period) {
+                                            @RequestParam(value = "period", required = false, defaultValue = "week") String period,
+                                            @RequestParam(value = "startDate", required = false)
+                                            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+                                            @RequestParam(value = "endDate", required = false)
+                                            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate) {
+        if ("custom".equalsIgnoreCase(period) || startDate != null || endDate != null) {
+            return success(reportService.getCustom(getLoginUserId(), homeId, startDate, endDate));
+        }
         return success(reportService.getLatest(getLoginUserId(), homeId, period));
     }
 

@@ -8,6 +8,8 @@ import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceShadowService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -28,6 +30,15 @@ public class OmeDeviceOnlineWatchdogJob {
     private OmeProperties omeProperties;
     @Resource
     private OmeDeviceMapper deviceMapper;
+
+    /**
+     * 服务重启（例如本地编译重启）后立即执行一次保活/巡检：
+     * 编译期间超过心跳超时的调试模拟设备不等下个 30 秒周期，启动完就恢复在线。
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void onApplicationReady() {
+        markStaleDevicesOffline();
+    }
 
     @Scheduled(fixedDelayString = "${ome.device.heartbeat-check-interval-ms:30000}")
     public void markStaleDevicesOffline() {

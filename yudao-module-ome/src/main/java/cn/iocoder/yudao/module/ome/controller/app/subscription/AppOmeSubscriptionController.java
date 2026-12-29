@@ -8,6 +8,7 @@ import cn.iocoder.yudao.module.ome.dal.dataobject.subscription.OmeSubscriptionIt
 import cn.iocoder.yudao.module.ome.service.home.OmeHomeService;
 import cn.iocoder.yudao.module.ome.service.ops.OmeQuotaService;
 import cn.iocoder.yudao.module.ome.service.subscription.OmeSubscriptionService;
+import cn.iocoder.yudao.module.ome.service.subscription.SubscriptionPlanCatalog;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -15,11 +16,13 @@ import jakarta.annotation.Resource;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 import static cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId;
@@ -82,10 +85,18 @@ public class AppOmeSubscriptionController {
         return success(subscriptionService.getCurrentSubscription(getLoginUserId()));
     }
 
+    @GetMapping("/plans")
+    @Operation(summary = "获得可开通的订阅方案及订阅项目")
+    public CommonResult<List<SubscriptionPlanCatalog.Plan>> getPlans() {
+        return success(subscriptionService.getPlans());
+    }
+
     @PostMapping("/order")
-    @Operation(summary = "订阅下单骨架，后续接支付模块")
-    public CommonResult<OmeSubscriptionDO> order() {
-        return success(subscriptionService.getCurrentSubscription(getLoginUserId()));
+    @Operation(summary = "订阅开通 / 续费下单（当前为演示支付，直接生效）")
+    public CommonResult<OmeSubscriptionDO> order(@RequestBody(required = false) Map<String, Object> body) {
+        Object planCode = body == null ? null : body.get("planCode");
+        return success(subscriptionService.orderSubscription(getLoginUserId(),
+                planCode == null ? null : String.valueOf(planCode)));
     }
 
 }

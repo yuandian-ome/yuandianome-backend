@@ -31,5 +31,6 @@ public class OmeVoiceInteractionDO extends TenantBaseDO {
     private Integer latencyMs;
     private Boolean confirmed;
     /** 处理结果：written_back / awaiting_confirm / list_updated / broadcast / quota_degraded / command_sent / delete_denied / failed */
+    // 购买相关：awaiting_confirm=已询问用户待确认；list_updated=用户同意后已加入购物车（不创建订单）
     private String result;
 }

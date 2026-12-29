@@ -13,6 +13,8 @@ public class AppOmeMediaReplayRespVO {
     private Long sessionId;
     private Long deviceId;
     private String mediaType;
+    /** 独立回看服务中的视频编号（开门录像用于播放代理；旧直传资产为空） */
+    private String videoId;
     private String ossKey;
     private String mime;
     private Integer durationMs;

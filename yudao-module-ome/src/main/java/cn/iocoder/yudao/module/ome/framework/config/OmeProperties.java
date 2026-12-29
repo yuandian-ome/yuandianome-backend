@@ -35,8 +35,11 @@ public class OmeProperties {
 
     @Data
     public static class MockDeviceOnline {
-        /** 是否自动续期调试模拟设备的心跳，使其保持在线 */
-        private Boolean enabled = false;
+        /**
+         * 是否自动续期调试模拟设备的心跳，使其保持在线。
+         * 默认开启：仅对 snPrefix 前缀的开发者工具模拟设备生效，真实硬件 SN 不会命中该前缀。
+         */
+        private Boolean enabled = true;
         /** 调试模拟设备的序列号前缀（开发者工具添加设备时生成） */
         private String snPrefix = "Ome-DEV-";
     }

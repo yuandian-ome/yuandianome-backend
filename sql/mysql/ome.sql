@@ -412,6 +412,25 @@ CREATE TABLE `ome_shopping_item` (
   KEY `idx_list_id` (`list_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='购物清单项';
 
+DROP TABLE IF EXISTS `ome_purchase_confirm`;
+CREATE TABLE `ome_purchase_confirm` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `user_id` bigint NOT NULL COMMENT '发起账号编号',
+  `home_id` bigint NOT NULL COMMENT '家庭编号',
+  `items_json` varchar(512) NOT NULL COMMENT '待加入购物车的食材列表（JSON 数组）',
+  `source` varchar(32) NOT NULL DEFAULT 'dish' COMMENT '来源：dish / voice / user',
+  `status` varchar(16) NOT NULL DEFAULT 'pending' COMMENT 'pending / confirmed / cancelled / expired',
+  `confirmed_at` datetime NULL DEFAULT NULL COMMENT '确认时间',
+  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`),
+  KEY `idx_user_home_status` (`user_id`, `home_id`, `status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='食材购买确认';
+
 DROP TABLE IF EXISTS `ome_order`;
 CREATE TABLE `ome_order` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
@@ -423,6 +442,9 @@ CREATE TABLE `ome_order` (
   `status` varchar(32) NOT NULL COMMENT '状态：unpaid / shipping / receiving / done / cancelled',
   `amount` decimal(10,2) NULL DEFAULT NULL COMMENT '金额',
   `freight` decimal(10,2) NOT NULL DEFAULT 0.00 COMMENT '运费',
+  `discount_amount` decimal(10,2) NOT NULL DEFAULT 0.00 COMMENT '优惠金额',
+  `coupon_id` bigint NULL DEFAULT NULL COMMENT '使用的优惠券编号',
+  `coupon_title` varchar(64) NULL DEFAULT NULL COMMENT '优惠券名称快照',
   `address_id` bigint NULL DEFAULT NULL COMMENT '收货地址',
   `payload_json` json NULL COMMENT '渠道回执',
   `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
@@ -478,11 +500,14 @@ DROP TABLE IF EXISTS `ome_coupon`;
 CREATE TABLE `ome_coupon` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
   `user_id` bigint NOT NULL COMMENT '会员编号',
+  `template_id` varchar(64) NULL DEFAULT NULL COMMENT '领券活动编号',
   `platform` varchar(32) NOT NULL COMMENT '适用平台',
   `title` varchar(64) NOT NULL COMMENT '券名称',
   `amount` decimal(10,2) NOT NULL COMMENT '优惠金额',
   `threshold` decimal(10,2) NOT NULL DEFAULT 0.00 COMMENT '使用门槛',
   `status` varchar(16) NOT NULL DEFAULT 'unused' COMMENT 'unused / used / expired',
+  `used_time` datetime NULL DEFAULT NULL COMMENT '使用时间',
+  `order_id` bigint NULL DEFAULT NULL COMMENT '使用的订单编号',
   `expire_date` date NULL DEFAULT NULL COMMENT '过期日期',
   `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -491,7 +516,8 @@ CREATE TABLE `ome_coupon` (
   `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
   PRIMARY KEY (`id`),
-  KEY `idx_user_id` (`user_id`)
+  KEY `idx_user_id` (`user_id`),
+  KEY `idx_user_template` (`user_id`, `template_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='优惠券';
 
 -- ========== 场景、商业化与报表 ==========

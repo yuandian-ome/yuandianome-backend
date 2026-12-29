@@ -15,4 +15,12 @@ public interface OmeCouponMapper extends BaseMapperX<OmeCouponDO> {
                 .eq(OmeCouponDO::getUserId, userId)
                 .orderByDesc(OmeCouponDO::getId));
     }
+
+    default OmeCouponDO selectByUserIdAndTemplateId(Long userId, String templateId) {
+        return selectOne(new LambdaQueryWrapperX<OmeCouponDO>()
+                .eq(OmeCouponDO::getUserId, userId)
+                .eq(OmeCouponDO::getTemplateId, templateId)
+                .orderByDesc(OmeCouponDO::getId)
+                .last("LIMIT 1"));
+    }
 }

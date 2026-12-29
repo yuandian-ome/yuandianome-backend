@@ -27,6 +27,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.time.temporal.WeekFields;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -42,9 +43,12 @@ public class OmeReportServiceImpl implements OmeReportService {
     private static final String TYPE_WEEKLY = "weekly";
     private static final String TYPE_MONTHLY = "monthly";
     private static final String TYPE_YEARLY = "yearly";
+    private static final String TYPE_CUSTOM = "custom";
+    private static final int MAX_CUSTOM_RANGE_DAYS = 366;
     private static final String NOTE = "仅覆盖冷藏门/前区，未覆盖区域不计入精确盘点";
     private static final DateTimeFormatter GENERATED_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final DateTimeFormatter MONTH_FMT = DateTimeFormatter.ofPattern("yyyy-MM");
+    private static final DateTimeFormatter DAY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
     @Resource
     private OmeReportMapper reportMapper;
@@ -67,6 +71,49 @@ public class OmeReportServiceImpl implements OmeReportService {
 
     @Override
     public OmeReportDO getLatest(Long userId, Long homeId, String type) {
+        Long resolved = resolveHome(userId, homeId);
+        if (resolved == null) {
+            return null;
+        }
+        String reportType = normalizeType(type);
+        if (reportType != null) {
+            LocalDate today = LocalDate.now();
+            return switch (reportType) {
+                case TYPE_MONTHLY -> buildReport(resolved, reportType, today.minusDays(29), today,
+                        today.format(MONTH_FMT), "本月");
+                case TYPE_YEARLY -> buildReport(resolved, reportType, today.minusDays(364), today,
+                        String.valueOf(today.getYear()), "本年");
+                default -> buildReport(resolved, reportType, today.minusDays(6), today,
+                        isoWeek(today), "本周");
+            };
+        }
+        return reportMapper.selectLatest(resolved, type);
+    }
+
+    @Override
+    public OmeReportDO getCustom(Long userId, Long homeId, LocalDate startDate, LocalDate endDate) {
+        if (startDate == null || endDate == null) {
+            throw new IllegalArgumentException("自定义时间段需要同时选择开始日期和结束日期");
+        }
+        LocalDate today = LocalDate.now();
+        if (endDate.isAfter(today)) {
+            endDate = today;
+        }
+        if (startDate.isAfter(endDate)) {
+            throw new IllegalArgumentException("开始日期不能晚于结束日期");
+        }
+        if (ChronoUnit.DAYS.between(startDate, endDate) + 1 > MAX_CUSTOM_RANGE_DAYS) {
+            throw new IllegalArgumentException("自定义时间段最长支持 " + MAX_CUSTOM_RANGE_DAYS + " 天");
+        }
+        Long resolved = resolveHome(userId, homeId);
+        if (resolved == null) {
+            return null;
+        }
+        String period = startDate.format(DAY_FMT) + "~" + endDate.format(DAY_FMT);
+        return buildReport(resolved, TYPE_CUSTOM, startDate, endDate, period, "该时段");
+    }
+
+    private Long resolveHome(Long userId, Long homeId) {
         Long resolved = homeId;
         if (resolved == null) {
             List<OmeHomeDO> homes = homeService.getHomeListByUserId(userId);
@@ -76,11 +123,7 @@ public class OmeReportServiceImpl implements OmeReportService {
             resolved = homes.get(0).getId();
         }
         homeService.validateHomeAccess(userId, resolved);
-        String reportType = normalizeType(type);
-        if (reportType != null) {
-            return buildReport(resolved, reportType);
-        }
-        return reportMapper.selectLatest(resolved, type);
+        return resolved;
     }
 
     private String normalizeType(String type) {
@@ -96,38 +139,18 @@ public class OmeReportServiceImpl implements OmeReportService {
         };
     }
 
-    private OmeReportDO buildReport(Long homeId, String type) {
-        LocalDate today = LocalDate.now();
-        int rangeDays;
-        String period;
-        String periodWord;
-        switch (type) {
-            case TYPE_MONTHLY -> {
-                rangeDays = 30;
-                period = today.format(MONTH_FMT);
-                periodWord = "本月";
-            }
-            case TYPE_YEARLY -> {
-                rangeDays = 365;
-                period = String.valueOf(today.getYear());
-                periodWord = "本年";
-            }
-            default -> {
-                rangeDays = 7;
-                period = isoWeek(today);
-                periodWord = "本周";
-            }
-        }
-        LocalDate startDate = today.minusDays(rangeDays - 1L);
+    private OmeReportDO buildReport(Long homeId, String type, LocalDate startDate, LocalDate endDate,
+                                    String period, String periodWord) {
+        int rangeDays = (int) ChronoUnit.DAYS.between(startDate, endDate) + 1;
         LocalDateTime start = startDate.atStartOfDay();
-        LocalDateTime endExclusive = today.plusDays(1).atStartOfDay();
+        LocalDateTime endExclusive = endDate.plusDays(1).atStartOfDay();
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("periodType", type);
         payload.put("periodWord", periodWord);
         payload.put("period", period);
         payload.put("rangeStart", startDate.toString());
-        payload.put("rangeEnd", today.toString());
+        payload.put("rangeEnd", endDate.toString());
         payload.put("generatedAt", LocalDateTime.now().format(GENERATED_FMT));
         payload.put("rangeDays", rangeDays);
         payload.put("note", NOTE);

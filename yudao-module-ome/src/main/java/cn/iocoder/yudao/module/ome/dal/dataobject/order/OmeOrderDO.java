@@ -30,6 +30,12 @@ public class OmeOrderDO extends TenantBaseDO {
     private String status;
     private BigDecimal amount;
     private BigDecimal freight;
+    /** 优惠金额 */
+    private BigDecimal discountAmount;
+    /** 使用的优惠券编号 */
+    private Long couponId;
+    /** 优惠券名称快照 */
+    private String couponTitle;
     private Long addressId;
     private String payloadJson;
     private BigDecimal commission;

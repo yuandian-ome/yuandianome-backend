@@ -10,6 +10,7 @@ import cn.iocoder.yudao.module.ome.controller.app.media.vo.AppOmeMediaUploadInte
 import cn.iocoder.yudao.module.ome.dal.dataobject.media.OmeMediaAssetDO;
 import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
 import cn.iocoder.yudao.module.ome.service.media.OmeMediaAssetService;
+import cn.iocoder.yudao.module.ome.service.media.OmeReplayVideoService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
@@ -24,8 +25,16 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
+
+import org.springframework.format.annotation.DateTimeFormat;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
@@ -41,14 +50,63 @@ public class AppOmeMediaController {
     @Resource
     private OmeMediaAssetService mediaAssetService;
     @Resource
+    private OmeReplayVideoService replayVideoService;
+    @Resource
     private OmeProperties omeProperties;
 
     @GetMapping("/list")
-    @Operation(summary = "获得当前用户可回看的媒体列表")
-    public CommonResult<List<AppOmeMediaReplayRespVO>> getReplayList(@RequestParam(value = "homeId", required = false) String homeId) {
+    @Operation(summary = "获得当前用户可回看的媒体列表（每次开门拍摄的视频，支持时间筛选与分页）")
+    public CommonResult<List<AppOmeMediaReplayRespVO>> getReplayList(
+            @RequestParam(value = "homeId", required = false) String homeId,
+            @RequestParam(value = "startDate", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(value = "endDate", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam(value = "offset", required = false) Integer offset,
+            @RequestParam(value = "limit", required = false) Integer limit) {
         Long parsedHomeId = StrUtil.isNumeric(homeId) ? Long.valueOf(homeId) : null;
-        List<OmeMediaAssetDO> list = mediaAssetService.getReplayList(getLoginUserId(), parsedHomeId);
-        return success(list.stream().map(this::toReplay).toList());
+        Long userId = getLoginUserId();
+        String backendBase = ServletUriComponentsBuilder.fromCurrentContextPath().build().toUriString();
+        List<AppOmeMediaReplayRespVO> result = new ArrayList<>();
+        Set<Long> coveredSessions = new HashSet<>();
+        // 1. 设备每次开门拍摄并上传到回看服务的完整 MP4
+        for (AppOmeMediaReplayRespVO vo : replayVideoService.listForUser(userId, parsedHomeId)) {
+            vo.setPlayUrl(backendBase + "/app-api/ome/media/replay/" + vo.getVideoId() + "/stream");
+            if (vo.getSessionId() != null) {
+                coveredSessions.add(vo.getSessionId());
+            }
+            result.add(vo);
+        }
+        // 2. 旧的预签名直传事件片段（同一会话已有关门录像时不重复展示）
+        for (OmeMediaAssetDO asset : mediaAssetService.getReplayList(userId, parsedHomeId)) {
+            if (asset.getSessionId() != null && coveredSessions.contains(asset.getSessionId())) {
+                continue;
+            }
+            result.add(toReplay(asset));
+        }
+        result.sort(Comparator.comparing(AppOmeMediaReplayRespVO::getCreateTime,
+                Comparator.nullsLast(Comparator.<LocalDateTime>reverseOrder())));
+        // 时间范围按开门时间筛选（起止日期均包含）
+        if (startDate != null || endDate != null) {
+            LocalDateTime from = startDate != null ? startDate.atStartOfDay() : null;
+            LocalDateTime to = endDate != null ? endDate.plusDays(1).atStartOfDay() : null;
+            result = result.stream()
+                    .filter(vo -> {
+                        LocalDateTime time = vo.getCreateTime();
+                        if (time == null) {
+                            return false;
+                        }
+                        return (from == null || !time.isBefore(from)) && (to == null || time.isBefore(to));
+                    })
+                    .collect(Collectors.toList());
+        }
+        // 分页：一次只返回 limit 条，点击更多时客户端按 offset 继续取
+        if (limit != null && limit > 0) {
+            int fromIndex = offset == null || offset < 0 ? 0 : Math.min(offset, result.size());
+            int toIndex = Math.min(fromIndex + limit, result.size());
+            result = new ArrayList<>(result.subList(fromIndex, toIndex));
+        }
+        return success(result);
     }
 
     private AppOmeMediaReplayRespVO toReplay(OmeMediaAssetDO asset) {
@@ -82,9 +140,32 @@ public class AppOmeMediaController {
             response.setStatus(HttpServletResponse.SC_NOT_FOUND);
             return;
         }
+        proxyFromReplayService("/api/videos/local-" + id + "/play", range, response);
+    }
+
+    @GetMapping("/replay/{videoId}/stream")
+    @Operation(summary = "开门录像回放代理（支持 Range，需登录）")
+    public void replayStream(@PathVariable("videoId") String videoId,
+                             @RequestHeader(value = "Range", required = false) String range,
+                             HttpServletResponse response) throws Exception {
+        boolean allowed = false;
+        try {
+            allowed = replayVideoService.validateAccess(getLoginUserId(), videoId);
+        } catch (Exception ex) {
+            allowed = false;
+        }
+        if (!allowed) {
+            response.setStatus(HttpServletResponse.SC_NOT_FOUND);
+            return;
+        }
+        proxyFromReplayService("/api/videos/" + videoId + "/play", range, response);
+    }
+
+    private void proxyFromReplayService(String replayPath, String range,
+                                        HttpServletResponse response) throws Exception {
         String replayBaseUrl = StrUtil.removeSuffix(
                 StrUtil.blankToDefault(omeProperties.getMedia().getReplayBaseUrl(), "http://127.0.0.1:3000"), "/");
-        String target = replayBaseUrl + "/api/videos/local-" + id + "/play";
+        String target = replayBaseUrl + replayPath;
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) URI.create(target).toURL().openConnection();
