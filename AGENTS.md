@@ -22,6 +22,8 @@
 
 ### 标准发布流程（必须按顺序执行）
 
+> 一键脚本（推荐）：首次使用先将 `script/deploy/.env.sample` 复制为 `script/deploy/.env` 并填写服务器信息（`.env` 已在 `.gitignore` 中忽略，禁止提交到代码库；`OME_DEPLOY_HOST` / `OME_DEPLOY_USER` / `OME_DEPLOY_SSH_PORT` / `OME_DEPLOY_PASSWORD` / `OME_DEPLOY_APP_DIR` 等连接配置统一由该文件管理，`tools/deploy/remote.js` 与脚本共用同一份）。随后在 `yuandianome-backend` 目录执行 `powershell -ExecutionPolicy Bypass -File script/deploy/deploy-cloud.ps1`，脚本读取 `.env` 中的配置，依次完成「关闭云端调试模式（`backend.env` 写 `OME_DEBUG_ADMIN_LOGIN_ENABLED=false`、`OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED=false`）→ 构建打包 → 推送 jar → 启动云服务并校验调试登录关闭与健康检查」。有增量 SQL 时加 `-SqlFiles <sql路径>`。以下是等价的手工分步流程。
+
 1. 在本地构建带版本号的发布包（在 `yuandianome-backend` 目录下）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File script/deploy/build-release.ps1

@@ -80,6 +80,8 @@ Write-Host "  commit  : $shortSha ($branch)"
 Write-Host "  jar     : $jarFile ($sizeMb MB)"
 Write-Host "  发布包  : $versionedJar"
 Write-Host ''
-Write-Host '上传并部署示例：'
+Write-Host '一键部署（关闭调试模式 + 推送 + 发布 + 校验）：'
+Write-Host '  powershell -ExecutionPolicy Bypass -File script/deploy/deploy-cloud.ps1'
+Write-Host '手工上传并部署示例：'
 Write-Host "  scp `"$versionedJar`" root@47.239.226.120:/tmp/"
 Write-Host "  ssh root@47.239.226.120 `/opt/yuandianome/deploy-release.sh --jar /tmp/yudao-server-$Version.jar --version $Version --commit $shortSha"

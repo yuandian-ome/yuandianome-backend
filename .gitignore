@@ -66,3 +66,7 @@ application-my.yaml
 /data/
 /logs/
 /yudao-server/data/
+
+# 本地部署配置（含服务器信息，禁止提交；模板见 script/deploy/.env.sample）
+/script/deploy/.env
+/.env

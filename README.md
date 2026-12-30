@@ -221,7 +221,36 @@ scp script/deploy/deploy-release.sh script/deploy/db-migrate.sh script/deploy/he
 ssh root@47.239.226.120 "sed -i 's/\r\$//' /opt/yuandianome/deploy-release.sh /opt/yuandianome/db-migrate.sh /opt/yuandianome/health-check.sh && chmod +x /opt/yuandianome/deploy-release.sh /opt/yuandianome/db-migrate.sh /opt/yuandianome/health-check.sh"
 ```
 
-### 发布步骤
+### 一键部署脚本（推荐）
+
+`script/deploy/deploy-cloud.ps1` 把「关闭调试模式 → 构建打包 → 推送 jar → 启动云服务并校验」串成一个步骤（Windows 开发机执行）。
+
+首次使用先准备本地部署配置（服务器连接信息统一写在 `script/deploy/.env`，该文件已在 `.gitignore` 中忽略，不会提交到代码库）：
+
+```powershell
+Copy-Item script\deploy\.env.sample script\deploy\.env
+# 编辑 script\deploy\.env 填写 OME_DEPLOY_HOST / OME_DEPLOY_USER / OME_DEPLOY_PASSWORD 等服务器信息
+```
+
+`.env` 支持配置项：`OME_DEPLOY_HOST`（必填，云服务器地址）、`OME_DEPLOY_USER`（默认 `root`）、`OME_DEPLOY_SSH_PORT`（默认 `22`）、`OME_DEPLOY_PASSWORD`（SSH 登录密码，未填时读取终端环境变量 `OME_DEPLOY_PASSWORD`）、`OME_DEPLOY_APP_DIR`（默认 `/opt/yuandianome`）、`OME_DEPLOY_REMOTE_TOOL`（可选，remote.js 路径）、`OME_DEPLOY_USE_SSH`（`true` 强制用 ssh/scp）。也可用 `-EnvFile` 指定其他配置文件。`tools/deploy/remote.js` 独立运行时同样读取这份 `.env`（优先级：进程环境变量 > `.env`；可用 `--env-file <路径>` 或 `OME_DEPLOY_ENV_FILE` 指定其他文件），不再包含硬编码的服务器地址或密码。
+
+```powershell
+# 默认走完整流程：读取 script/deploy/.env -> 关闭云端调试开关 -> 构建 -> 上传 -> deploy-release.sh 发布并健康检查
+powershell -ExecutionPolicy Bypass -File script/deploy/deploy-cloud.ps1
+
+# 临时指定其他服务器（覆盖 .env）
+powershell -ExecutionPolicy Bypass -File script/deploy/deploy-cloud.ps1 -Server 1.2.3.4 -User root
+
+# 本次有新增增量 SQL 时一并上传并迁移（先由 db-migrate.sh 自动备份）
+powershell -ExecutionPolicy Bypass -File script/deploy/deploy-cloud.ps1 -SqlFiles sql/mysql/ome-refactor-v12.sql
+
+# 复用已构建的 jar（跳过 Maven 构建）
+powershell -ExecutionPolicy Bypass -File script/deploy/deploy-cloud.ps1 -SkipBuild -Version 20261230-1649-7df0a82
+```
+
+脚本会在发布前把服务器 `/opt/yuandianome/backend.env` 中的 `OME_DEBUG_ADMIN_LOGIN_ENABLED` 与 `OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED` 显式写为 `false`（修改前自动备份为 `backup/backend.env.<TS>.bak`），发布后用 `devtools-admin` 探测确认调试登录已关闭，并运行 `health-check.sh --version <version>` 校验线上版本。默认优先使用本机 `D:\YuanDianOme\tools\deploy\remote.js` 连接服务器，找不到时回退到 `ssh`/`scp`（可加 `-UseSsh` 强制使用）。脚本自身不保存任何生产密码，服务器连接配置统一来自本地 `script/deploy/.env`。
+
+### 发布步骤（手工分步）
 
 1. 在本地构建带版本号的发布包（Windows）：
 
