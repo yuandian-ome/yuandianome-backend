@@ -269,7 +269,7 @@ ome:
     # 调试阶段：微信开发者工具点“微信一键登录”时传约定 login-code，后端直接登录固定 admin 会员账号。
     # 仅本地/调试环境开启，生产环境请勿配置。
     admin-login:
-      enabled: ${OME_DEBUG_ADMIN_LOGIN_ENABLED:false}
+      enabled: ${OME_DEBUG_ADMIN_LOGIN_ENABLED:true}
       login-code: ${OME_DEBUG_ADMIN_LOGIN_CODE:devtools-admin}
       mobile: ${OME_DEBUG_ADMIN_LOGIN_MOBILE:19900001000}
       nickname: ${OME_DEBUG_ADMIN_LOGIN_NICKNAME:admin}
