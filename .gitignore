@@ -8,7 +8,6 @@
 target/
 !.mvn/wrapper/maven-wrapper.jar
 /BOOT-INF/
-/yudao-server/src/main/resources/META-INF/build-info.properties
 
 .flattened-pom.xml
 
