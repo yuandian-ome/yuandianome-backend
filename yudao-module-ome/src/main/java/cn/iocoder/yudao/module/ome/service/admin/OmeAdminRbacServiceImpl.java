@@ -14,7 +14,11 @@ import cn.iocoder.yudao.module.system.controller.admin.user.vo.user.UserSaveReqV
 import cn.iocoder.yudao.module.system.dal.dataobject.permission.MenuDO;
 import cn.iocoder.yudao.module.system.dal.dataobject.permission.RoleDO;
 import cn.iocoder.yudao.module.system.dal.dataobject.user.AdminUserDO;
+import cn.iocoder.yudao.module.system.dal.dataobject.permission.UserRoleDO;
+import cn.iocoder.yudao.module.system.dal.mysql.permission.UserRoleMapper;
 import cn.iocoder.yudao.module.system.dal.mysql.user.AdminUserMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import cn.iocoder.yudao.module.system.enums.permission.RoleCodeEnum;
 import cn.iocoder.yudao.module.system.enums.permission.RoleTypeEnum;
 import cn.iocoder.yudao.module.system.service.permission.MenuService;
@@ -49,6 +53,8 @@ public class OmeAdminRbacServiceImpl implements OmeAdminRbacService {
     private AdminUserService adminUserService;
     @Resource
     private AdminUserMapper adminUserMapper;
+    @Resource
+    private UserRoleMapper userRoleMapper;
     @Resource
     private OmeOpsLogMapper opsLogMapper;
 
@@ -91,14 +97,44 @@ public class OmeAdminRbacServiceImpl implements OmeAdminRbacService {
     }
 
     @Override
-    public List<Map<String, Object>> getStaffList() {
-        List<AdminUserDO> users = adminUserMapper.selectList();
-        users.sort(Comparator.comparing(AdminUserDO::getId, Comparator.nullsLast(Long::compareTo)));
+    public Map<String, Object> getStaffPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<AdminUserDO> page = new Page<>(Math.max(1, pageNo), Math.min(100, Math.max(1, pageSize)));
+        LambdaQueryWrapper<AdminUserDO> wrapper = new LambdaQueryWrapper<AdminUserDO>()
+                .select(AdminUserDO::getId, AdminUserDO::getUsername, AdminUserDO::getNickname, AdminUserDO::getMobile,
+                        AdminUserDO::getEmail, AdminUserDO::getRemark, AdminUserDO::getStatus, AdminUserDO::getCreateTime)
+                .orderByAsc(AdminUserDO::getId);
+        String name = "COALESCE(NULLIF(TRIM(nickname), ''), username)";
+        String roleMatch = "EXISTS (SELECT 1 FROM system_user_role ur JOIN system_role sr ON sr.id = ur.role_id "
+                + "AND sr.deleted = 0 WHERE ur.user_id = system_users.id AND ur.deleted = 0 AND ";
+        String username = StrUtil.trimToNull(query.get("username"));
+        String nickname = StrUtil.trimToNull(query.get("name"));
+        String phone = StrUtil.trimToNull(query.get("phone"));
+        String roleFilter = StrUtil.trimToNull(query.get("role"));
+        String keyword = StrUtil.trimToNull(query.get("keyword"));
+        wrapper.apply(username != null, "INSTR(username, {0}) > 0", username)
+                .apply(nickname != null, "INSTR(" + name + ", {0}) > 0", nickname)
+                .apply(phone != null, "INSTR(mobile, {0}) > 0", phone)
+                .apply(roleFilter != null && !"all".equals(roleFilter), roleMatch + "sr.name = {0})", roleFilter);
+        if (keyword != null) {
+            wrapper.and(group -> group.apply("INSTR(username, {0}) > 0", keyword)
+                    .or().apply("INSTR(" + name + ", {0}) > 0", keyword)
+                    .or().apply("INSTR(mobile, {0}) > 0", keyword)
+                    .or().apply(roleMatch + "INSTR(sr.name, {0}) > 0)", keyword));
+        }
+        adminUserMapper.selectPage(page, wrapper);
+        List<AdminUserDO> users = page.getRecords();
+        Map<Long, Set<Long>> assignments = users.isEmpty() ? Map.of() : userRoleMapper.selectList(
+                        new LambdaQueryWrapper<UserRoleDO>().in(UserRoleDO::getUserId,
+                                users.stream().map(AdminUserDO::getId).toList()))
+                .stream().collect(Collectors.groupingBy(UserRoleDO::getUserId,
+                        Collectors.mapping(UserRoleDO::getRoleId, Collectors.toSet())));
+        Set<Long> ids = assignments.values().stream().flatMap(Set::stream).collect(Collectors.toSet());
+        Map<Long, RoleDO> roleMap = ids.isEmpty() ? Map.of() : roleService.getRoleList(ids).stream()
+                .collect(Collectors.toMap(RoleDO::getId, roleItem -> roleItem));
         List<Map<String, Object>> list = new ArrayList<>();
         for (AdminUserDO user : users) {
-            Set<Long> roleIds = permissionService.getUserRoleIdListByUserId(user.getId());
-            List<RoleDO> roles = roleIds.isEmpty() ? Collections.emptyList() : roleService.getRoleList(roleIds);
-            roles = roles.stream()
+            Set<Long> roleIds = assignments.getOrDefault(user.getId(), Set.of());
+            List<RoleDO> roles = roleIds.stream().map(roleMap::get).filter(Objects::nonNull)
                     .sorted(Comparator.comparing(RoleDO::getSort, Comparator.nullsLast(Integer::compareTo)))
                     .collect(Collectors.toList());
             List<Map<String, Object>> roleInfos = new ArrayList<>();
@@ -126,7 +162,7 @@ public class OmeAdminRbacServiceImpl implements OmeAdminRbacService {
             row.put("createdAt", user.getCreateTime() == null ? "—" : user.getCreateTime().format(TIME_FMT));
             list.add(row);
         }
-        return list;
+        return Map.of("list", list, "total", page.getTotal(), "roles", getSimpleRoleList());
     }
 
     @Override

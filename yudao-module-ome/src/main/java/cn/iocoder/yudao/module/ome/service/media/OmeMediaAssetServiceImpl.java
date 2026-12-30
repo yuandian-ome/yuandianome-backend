@@ -28,18 +28,25 @@ import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.DEVICE_NOT_EXISTS;
 import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.MEDIA_CHECKSUM_REQUIRED;
+import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.MEDIA_DEVICE_MISMATCH;
 import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.MEDIA_NOT_EXISTS;
 import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.MEDIA_PRESIGN_FAILED;
+import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.MEDIA_TYPE_UNSUPPORTED;
 import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.SESSION_NOT_EXISTS;
 
 @Service
 @Validated
 @Slf4j
 public class OmeMediaAssetServiceImpl implements OmeMediaAssetService {
+
+    private static final Set<String> ALLOWED_MEDIA_TYPES = Set.of("event_clip", "keyframe", "package_photo");
 
     @Resource
     private OmeFridgeSessionMapper sessionMapper;
@@ -68,6 +75,10 @@ public class OmeMediaAssetServiceImpl implements OmeMediaAssetService {
         if (session == null) {
             throw exception(SESSION_NOT_EXISTS);
         }
+        if (!ALLOWED_MEDIA_TYPES.contains(reqVO.getMediaType())) {
+            throw exception(MEDIA_TYPE_UNSUPPORTED);
+        }
+        validateDeviceSession(reqVO.getDeviceId(), session);
         OmeMediaAssetDO exists = mediaAssetMapper.selectBySessionIdAndChecksum(session.getId(), reqVO.getChecksum());
         if (exists != null) {
             return toResp(exists, exists.getOssKey(), exists.getOssKey());
@@ -114,9 +125,13 @@ public class OmeMediaAssetServiceImpl implements OmeMediaAssetService {
         if (session == null) {
             throw exception(SESSION_NOT_EXISTS);
         }
+        validateDeviceSession(reqVO.getDeviceId(), session);
         OmeMediaAssetDO asset = mediaAssetMapper.selectBySessionIdAndChecksum(session.getId(), reqVO.getChecksum());
         if (asset == null) {
             throw exception(MEDIA_NOT_EXISTS);
+        }
+        if (!Objects.equals(asset.getDeviceId(), reqVO.getDeviceId())) {
+            throw exception(MEDIA_DEVICE_MISMATCH);
         }
         if (!"uploaded".equals(asset.getStatus())) {
             OmeMediaAssetDO update = new OmeMediaAssetDO();
@@ -145,6 +160,7 @@ public class OmeMediaAssetServiceImpl implements OmeMediaAssetService {
             return Collections.emptyList();
         }
         List<Long> deviceIds = devices.stream().map(OmeDeviceDO::getId).collect(Collectors.toList());
+        if (devices.isEmpty()) return Collections.emptyList();
         return mediaAssetMapper.selectList(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<OmeMediaAssetDO>()
                 .in(OmeMediaAssetDO::getDeviceId, deviceIds)
                 .eq(OmeMediaAssetDO::getMediaType, "event_clip")
@@ -171,6 +187,22 @@ public class OmeMediaAssetServiceImpl implements OmeMediaAssetService {
         return mediaAssetMapper.selectVisionFramesBySessionId(sessionId);
     }
 
+    /**
+     * 上传意图与完成回调必须由会话所属设备发起，且设备仍为已绑定状态。
+     */
+    private void validateDeviceSession(Long deviceId, OmeFridgeSessionDO session) {
+        if (deviceId == null || !Objects.equals(session.getDeviceId(), deviceId)) {
+            throw exception(MEDIA_DEVICE_MISMATCH);
+        }
+        OmeDeviceDO device = deviceService.getDevice(deviceId);
+        if (device == null || !"bound".equals(device.getStatus())) {
+            throw exception(DEVICE_NOT_EXISTS);
+        }
+        if (session.getHomeId() != null && !Objects.equals(session.getHomeId(), device.getHomeId())) {
+            throw exception(MEDIA_DEVICE_MISMATCH);
+        }
+    }
+
     private OmeMediaAssetDO validateMediaAccess(Long userId, Long assetId, String mediaType) {
         OmeMediaAssetDO asset = mediaAssetMapper.selectById(assetId);
         if (asset == null || !mediaType.equals(asset.getMediaType())) {
@@ -192,5 +224,23 @@ public class OmeMediaAssetServiceImpl implements OmeMediaAssetService {
         respVO.setVisitUrl(visitUrl);
         respVO.setExpireSeconds(omeProperties.getMedia().getPresignExpireSeconds());
         return respVO;
+    }
+
+    @Override
+    public List<OmeMediaAssetDO> getReplayList(Long userId, Long homeId, int offset, int limit) {
+        List<OmeDeviceDO> devices = deviceService.getDeviceListByUserId(userId);
+        if (homeId != null) {
+            homeService.validateHomeAccess(userId, homeId);
+            devices = devices.stream().filter(device -> homeId.equals(device.getHomeId())).toList();
+        }
+        if (devices.isEmpty()) return Collections.emptyList();
+        List<Long> deviceIds = devices.stream().map(OmeDeviceDO::getId).collect(Collectors.toList());
+        return mediaAssetMapper.selectList(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<OmeMediaAssetDO>()
+                .in(OmeMediaAssetDO::getDeviceId, deviceIds)
+                .eq(OmeMediaAssetDO::getMediaType, "event_clip")
+                .eq(OmeMediaAssetDO::getStatus, "uploaded")
+                .orderByDesc(OmeMediaAssetDO::getCreateTime)
+                .orderByDesc(OmeMediaAssetDO::getId)
+                .last("LIMIT " + Math.max(1, Math.min(limit, 200)) + " OFFSET " + Math.max(0, offset)));
     }
 }

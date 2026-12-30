@@ -12,6 +12,8 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Map;
+
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 
 @Tag(name = "管理后台 - 运营账号权限")
@@ -22,6 +24,15 @@ public class OmeAdminStaffController {
 
     @Resource
     private OmeAdminRbacService rbacService;
+
+    @GetMapping("/page")
+    @Operation(summary = "分页查询运营账号")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.STAFF_QUERY + "')")
+    public CommonResult<Map<String, Object>> getStaffPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(rbacService.getStaffPage(pageNo, pageSize, query));
+    }
 
     @PutMapping("/{id}")
     @Operation(summary = "修改运营账号资料、状态和角色")

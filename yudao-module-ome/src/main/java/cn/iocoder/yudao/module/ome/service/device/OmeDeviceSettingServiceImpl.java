@@ -8,10 +8,14 @@ import cn.iocoder.yudao.module.ome.service.admin.OmeOpsSettingService;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.DEVICE_SETTING_BROADCAST_INVALID;
@@ -27,6 +31,8 @@ public class OmeDeviceSettingServiceImpl implements OmeDeviceSettingService {
 
     private static final List<String> BROADCAST_MODES =
             List.of(BROADCAST_NORMAL, BROADCAST_EXPIRY, BROADCAST_QUIET, BROADCAST_OFF);
+    private static final long CONSENT_CACHE_TTL_NANOS = TimeUnit.SECONDS.toNanos(1);
+    private final Map<Long, ConsentSnapshot> consentCache = new ConcurrentHashMap<>();
 
     @Resource
     private OmeDeviceSettingMapper deviceSettingMapper;
@@ -77,6 +83,7 @@ public class OmeDeviceSettingServiceImpl implements OmeDeviceSettingService {
             save.setId(exists.getId());
             deviceSettingMapper.updateById(save);
         }
+        invalidateConsentAfterCommit(deviceId);
     }
 
     @Override
@@ -96,12 +103,71 @@ public class OmeDeviceSettingServiceImpl implements OmeDeviceSettingService {
 
     @Override
     public boolean isImageConsentEnabled(Long deviceId) {
-        return Boolean.TRUE.equals(getEffectiveSetting(deviceId).getImageConsent());
+        return consentSnapshot(deviceId).imageEnabled;
     }
 
     @Override
     public boolean isVoiceConsentEnabled(Long deviceId) {
-        return Boolean.TRUE.equals(getEffectiveSetting(deviceId).getVoiceConsent());
+        return consentSnapshot(deviceId).voiceEnabled;
+    }
+
+    private ConsentSnapshot consentSnapshot(Long deviceId) {
+        if (deviceId == null) {
+            OmeDeviceSettingDO setting = getEffectiveSetting(null);
+            return new ConsentSnapshot(Boolean.TRUE.equals(setting.getImageConsent()),
+                    Boolean.TRUE.equals(setting.getVoiceConsent()), Long.MAX_VALUE);
+        }
+        long now = System.nanoTime();
+        ConsentSnapshot cached = consentCache.get(deviceId);
+        if (cached != null && cached.expiresAtNanos > now) {
+            return cached;
+        }
+        synchronized (consentCache) {
+            now = System.nanoTime();
+            cached = consentCache.get(deviceId);
+            if (cached != null && cached.expiresAtNanos > now) {
+                return cached;
+            }
+            OmeDeviceSettingDO setting = getEffectiveSetting(deviceId);
+            ConsentSnapshot loaded = new ConsentSnapshot(
+                    Boolean.TRUE.equals(setting.getImageConsent()),
+                    Boolean.TRUE.equals(setting.getVoiceConsent()),
+                    now + CONSENT_CACHE_TTL_NANOS);
+            if (consentCache.size() >= 4096) {
+                long cleanupTime = now;
+                consentCache.entrySet().removeIf(entry -> entry.getValue().expiresAtNanos <= cleanupTime);
+            }
+            consentCache.put(deviceId, loaded);
+            return loaded;
+        }
+    }
+
+    private void invalidateConsentAfterCommit(Long deviceId) {
+        if (deviceId == null) {
+            return;
+        }
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            consentCache.remove(deviceId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                consentCache.remove(deviceId);
+            }
+        });
+    }
+
+    private static final class ConsentSnapshot {
+        private final boolean imageEnabled;
+        private final boolean voiceEnabled;
+        private final long expiresAtNanos;
+
+        private ConsentSnapshot(boolean imageEnabled, boolean voiceEnabled, long expiresAtNanos) {
+            this.imageEnabled = imageEnabled;
+            this.voiceEnabled = voiceEnabled;
+            this.expiresAtNanos = expiresAtNanos;
+        }
     }
 
     @Override

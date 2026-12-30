@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.ome.controller.admin.home.vo.OmeHomePageReqVO;
+import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.home.OmeHomeDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.home.OmeHomeMemberDO;
 import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceMapper;
@@ -16,6 +17,8 @@ import org.springframework.validation.annotation.Validated;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertList;
@@ -40,7 +43,7 @@ public class OmeHomeServiceImpl implements OmeHomeService {
     }
 
     @Override
-    public synchronized List<OmeHomeDO> getHomeListByUserId(Long userId) {
+    public List<OmeHomeDO> getHomeListByUserId(Long userId) {
         List<OmeHomeMemberDO> members = homeMemberMapper.selectListByUserId(userId);
         if (CollUtil.isEmpty(members)) {
             // 没有设备时不再自动创建默认“我家”家庭，仅在添加设备时按家庭名称创建
@@ -48,10 +51,13 @@ public class OmeHomeServiceImpl implements OmeHomeService {
         }
         List<OmeHomeDO> homes = homeMapper.selectByIds(convertList(members, OmeHomeMemberDO::getHomeId));
         // 兼容历史自动创建的默认“我家”：没有绑定设备的家庭不返回给客户端
+        Set<Long> homeIdsWithBoundDevices = deviceMapper.selectListByHomeIds(
+                        convertList(homes, OmeHomeDO::getId)).stream()
+                .map(OmeDeviceDO::getHomeId)
+                .collect(Collectors.toSet());
         return homes.stream()
                 .filter(Objects::nonNull)
-                .filter(home -> CollUtil.isNotEmpty(
-                        deviceMapper.selectListByHomeIds(Collections.singletonList(home.getId()))))
+                .filter(home -> homeIdsWithBoundDevices.contains(home.getId()))
                 .toList();
     }
 

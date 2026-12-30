@@ -20,6 +20,13 @@
     </description>
     <url>https://github.com/YunaiV/ruoyi-vue-pro</url>
 
+    <properties>
+        <!-- 发布版本信息：默认取 Maven revision；打包脚本可通过 -Dbuild.version / -Dbuild.commit / -Dbuild.branch 覆盖 -->
+        <build.version>${revision}</build.version>
+        <build.commit>unknown</build.commit>
+        <build.branch>unknown</build.branch>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>cn.iocoder.boot</groupId>
@@ -189,6 +196,23 @@
     <build>
         <!-- 设置构建的 jar 包名 -->
         <finalName>${project.artifactId}</finalName>
+        <resources>
+            <!-- 构建信息模板：仅过滤 build-info.properties，其余资源原样拷贝 -->
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+                <includes>
+                    <include>META-INF/build-info.properties</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <excludes>
+                    <exclude>META-INF/build-info.properties</exclude>
+                </excludes>
+            </resource>
+        </resources>
         <plugins>
             <!-- 打包 -->
             <plugin>

@@ -29,7 +29,7 @@ public interface OmeAdminRbacService {
     /**
      * 获得运营账号列表（含角色、状态）
      */
-    List<Map<String, Object>> getStaffList();
+    Map<String, Object> getStaffPage(int pageNo, int pageSize, Map<String, String> query);
 
     Long createRole(OmeAdminRoleSaveReqVO reqVO);
 

@@ -17,6 +17,7 @@ import cn.iocoder.yudao.module.ome.dal.mysql.session.OmeFridgeSessionMapper;
 import cn.iocoder.yudao.module.ome.enums.OmeSessionStatusEnum;
 import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
 import cn.iocoder.yudao.module.ome.service.clarify.OmeClarificationService;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceAuthService;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceSettingService;
 import cn.iocoder.yudao.module.ome.service.inventory.OmeInventoryBeliefService;
 import cn.iocoder.yudao.module.ome.service.vision.OmeVisionRecognitionService;
@@ -41,7 +42,6 @@ import java.util.Objects;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
-import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.DEVICE_INGEST_UNAUTHORIZED;
 
 /**
  * Device-facing Qwen vision session API.
@@ -80,13 +80,15 @@ public class AppOmeVisionController {
     private OmeClarificationService clarificationService;
     @Resource
     private OmeDeviceSettingService deviceSettingService;
+    @Resource
+    private OmeDeviceAuthService deviceAuthService;
 
     @PostMapping("/start")
     @PermitAll
     @Operation(summary = "设备视觉会话开始：仅建会话，不写库存")
     public CommonResult<?> start(@RequestHeader(value = "X-Ome-Device-Secret", required = false) String secret,
                                  @RequestBody VisionStartReq req) {
-        checkSecret(secret);
+        deviceAuthService.checkDeviceSecretBySn(req == null ? null : req.getDeviceSn(), secret);
         if (req == null || StrUtil.isBlank(req.getDeviceSn())) {
             return CommonResult.error(400, "deviceSn required");
         }
@@ -154,7 +156,7 @@ public class AppOmeVisionController {
     @Operation(summary = "设备视觉会话结束：识别并一次性写入现有业务模型")
     public CommonResult<?> end(@RequestHeader(value = "X-Ome-Device-Secret", required = false) String secret,
                                @RequestBody VisionEndReq req) {
-        checkSecret(secret);
+        deviceAuthService.checkDeviceSecretBySn(req == null ? null : req.getDeviceSn(), secret);
         if (req == null || StrUtil.isBlank(req.getDeviceSn()) || StrUtil.isBlank(req.getSessionNo())) {
             return CommonResult.error(400, "deviceSn and sessionNo required");
         }
@@ -278,7 +280,7 @@ public class AppOmeVisionController {
     @Operation(summary = "设备回答澄清问题：更新现有库存信念")
     public CommonResult<?> answer(@RequestHeader(value = "X-Ome-Device-Secret", required = false) String secret,
                                   @RequestBody VisionAnswerReq req) {
-        checkSecret(secret);
+        deviceAuthService.checkDeviceSecretBySn(req == null ? null : req.getDeviceSn(), secret);
         if (req == null || StrUtil.isBlank(req.getDeviceSn())
                 || req.getClarificationId() == null || StrUtil.isBlank(req.getAnswer())) {
             return CommonResult.error(400, "deviceSn, clarificationId and answer required");
@@ -313,12 +315,6 @@ public class AppOmeVisionController {
         data.put("sessionId", session.getId());
         data.put("answer", req.getAnswer());
         return success(data);
-    }
-
-    private void checkSecret(String secret) {
-        if (secret == null || !secret.equals(omeProperties.getDevice().getIngestSecret())) {
-            throw exception(DEVICE_INGEST_UNAUTHORIZED);
-        }
     }
 
     private Map<String, Object> sessionResult(OmeFridgeSessionDO s, boolean replayed) {

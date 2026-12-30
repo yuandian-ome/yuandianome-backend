@@ -16,7 +16,7 @@ import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeDeviceShadowDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.device.OmeInstallCheckDO;
 import cn.iocoder.yudao.module.ome.dal.mysql.device.OmeDeviceMapper;
 import cn.iocoder.yudao.module.ome.dal.dataobject.session.OmeFridgeSessionDO;
-import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceAuthService;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceDisplayUtils;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceService;
 import cn.iocoder.yudao.module.ome.service.device.OmeDeviceReleaseService;
@@ -40,7 +40,6 @@ import java.util.Map;
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 import static cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId;
-import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.DEVICE_INGEST_UNAUTHORIZED;
 import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.DEVICE_RELEASED;
 
 @Tag(name = "用户 App - 设备")
@@ -58,13 +57,13 @@ public class AppOmeDeviceController {
     @Resource
     private OmeFridgeSessionService sessionService;
     @Resource
-    private OmeProperties omeProperties;
-    @Resource
     private OmeDeviceSettingService deviceSettingService;
     @Resource
     private OmeDeviceMapper deviceMapper;
     @Resource
     private OmeDeviceReleaseService deviceReleaseService;
+    @Resource
+    private OmeDeviceAuthService deviceAuthService;
 
     @GetMapping("/device/list")
     @Operation(summary = "获得当前用户的设备列表")
@@ -99,6 +98,14 @@ public class AppOmeDeviceController {
     public CommonResult<Boolean> deleteDevice(@RequestParam("id") Long id) {
         deviceService.unbindDevice(getLoginUserId(), id);
         return success(true);
+    }
+
+    @PostMapping("/device/secret/reset")
+    @Operation(summary = "签发/重置每设备接入密钥（明文仅本次返回）")
+    public CommonResult<OmeDeviceAuthService.DeviceSecretResult> resetDeviceSecret(
+            @RequestParam("deviceId") Long deviceId) {
+        deviceService.validateDeviceAccess(getLoginUserId(), deviceId);
+        return success(deviceAuthService.resetDeviceSecret(deviceId));
     }
 
     @GetMapping("/device/setting")
@@ -194,9 +201,7 @@ public class AppOmeDeviceController {
     @Operation(summary = "设备事件接入")
     public CommonResult<?> ingestEvent(@RequestHeader(value = "X-Ome-Device-Secret", required = false) String secret,
                                        @Valid @RequestBody AppOmeDeviceEventReqVO reqVO) {
-        if (secret == null || !secret.equals(omeProperties.getDevice().getIngestSecret())) {
-            throw exception(DEVICE_INGEST_UNAUTHORIZED);
-        }
+        deviceAuthService.checkDeviceSecret(reqVO.getDeviceSn(), reqVO.getDeviceId(), secret);
         try {
             OmeFridgeSessionDO session = sessionService.ingestDeviceEvent(reqVO);
             if (session != null) {

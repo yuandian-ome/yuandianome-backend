@@ -269,14 +269,14 @@ ome:
     # 调试阶段：微信开发者工具点“微信一键登录”时传约定 login-code，后端直接登录固定 admin 会员账号。
     # 仅本地/调试环境开启，生产环境请勿配置。
     admin-login:
-      enabled: ${OME_DEBUG_ADMIN_LOGIN_ENABLED:true}
+      enabled: ${OME_DEBUG_ADMIN_LOGIN_ENABLED:false}
       login-code: ${OME_DEBUG_ADMIN_LOGIN_CODE:devtools-admin}
       mobile: ${OME_DEBUG_ADMIN_LOGIN_MOBILE:19900001000}
       nickname: ${OME_DEBUG_ADMIN_LOGIN_NICKNAME:admin}
     # 调试阶段：微信开发者工具添加的模拟设备没有真实心跳，定时自动续期使其保持在线。
     # 仅本地/调试环境开启，生产环境请勿配置。
     mock-device-online:
-      enabled: ${OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED:true}
+      enabled: ${OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED:false}
       sn-prefix: ${OME_DEBUG_MOCK_DEVICE_SN_PREFIX:Ome-DEV-}
   device:
     ingest-secret: ${OME_DEVICE_INGEST_SECRET:local-dev-secret}
@@ -285,6 +285,7 @@ ome:
   media:
     # 回看/抓拍服务地址：后端通过同源代理访问本地回看服务，固定使用本机回环地址即可
     replay-base-url: ${OME_REPLAY_BASE_URL:http://127.0.0.1:3000}
+    replay-service-secret: ${OME_REPLAY_SERVICE_SECRET:}
 
 justauth:
   enabled: true

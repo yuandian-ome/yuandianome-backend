@@ -6,6 +6,7 @@ import cn.iocoder.yudao.module.ome.dal.dataobject.clarify.OmeClarificationDO;
 import cn.iocoder.yudao.module.ome.dal.dataobject.media.OmeMediaAssetDO;
 import cn.iocoder.yudao.module.ome.dal.mysql.media.OmeMediaAssetMapper;
 import cn.iocoder.yudao.module.ome.service.clarify.OmeClarificationService;
+import cn.iocoder.yudao.module.ome.service.media.OmeMediaPlayTokenService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
@@ -29,16 +30,22 @@ public class AppOmeClarificationController {
     private OmeClarificationService clarificationService;
     @Resource
     private OmeMediaAssetMapper mediaAssetMapper;
+    @Resource
+    private OmeMediaPlayTokenService playTokenService;
 
     @GetMapping("/clarifications")
     @Operation(summary = "待确认澄清列表")
     public CommonResult<List<OmeClarificationDO>> list(@RequestParam(value = "homeId", required = false) Long homeId) {
-        List<OmeClarificationDO> list = clarificationService.getPendingList(getLoginUserId(), homeId);
+        Long userId = getLoginUserId();
+        List<OmeClarificationDO> list = clarificationService.getPendingList(userId, homeId);
         String backendBase = ServletUriComponentsBuilder.fromCurrentContextPath().build().toUriString();
         for (OmeClarificationDO item : list) {
             OmeMediaAssetDO keyframe = mediaAssetMapper.selectUploadedKeyframeBySessionId(item.getSessionId());
             if (keyframe != null) {
-                item.setImageUrl(backendBase + "/app-api/ome/media/keyframe/" + keyframe.getId());
+                String token = playTokenService.sign(OmeMediaPlayTokenService.KIND_KEYFRAME,
+                        String.valueOf(keyframe.getId()), userId);
+                item.setImageUrl(backendBase + "/app-api/ome/media/keyframe/" + keyframe.getId()
+                        + "?playToken=" + token);
             }
         }
         return success(list);

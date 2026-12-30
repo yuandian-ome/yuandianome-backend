@@ -7,6 +7,7 @@ import cn.iocoder.yudao.module.ome.controller.admin.ops.vo.OmeAdminSettingSaveRe
 import cn.iocoder.yudao.module.ome.controller.admin.ops.vo.OmeAdminUserUpdateReqVO;
 import cn.iocoder.yudao.module.ome.enums.OmeAdminPermissions;
 import cn.iocoder.yudao.module.ome.service.admin.OmeAdminService;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceAuthService;
 import cn.iocoder.yudao.module.system.controller.admin.auth.vo.AuthLoginRespVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -29,12 +30,211 @@ public class OmeAdminController {
 
     @Resource
     private OmeAdminService adminService;
+    @Resource
+    private OmeDeviceAuthService deviceAuthService;
 
     @GetMapping("/snapshot")
-    @Operation(summary = "获得运营台全量快照")
+    @Operation(summary = "获得运营台统计和配置快照")
     @PreAuthorize("@ss.hasAnyPermissions(" + OmeAdminPermissions.PAGE_QUERY_EXPRESSION + ")")
     public CommonResult<Map<String, Object>> getSnapshot() {
         return success(adminService.getSnapshot());
+    }
+
+    @GetMapping("/ota/versions")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.OTA_QUERY + "')")
+    public CommonResult<Map<String, Object>> getFirmwareVersions() {
+        return success(adminService.getFirmwareVersions());
+    }
+
+    @GetMapping("/events/page")
+    @Operation(summary = "分页查询识别事件")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.EVENT_QUERY + "')")
+    public CommonResult<Map<String, Object>> getEventPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getEventPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/sessions/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.SESSION_QUERY + "')")
+    public CommonResult<Map<String, Object>> getSessionPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getSessionPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/frames/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.SESSION_QUERY + "')")
+    public CommonResult<Map<String, Object>> getFramePage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam(required = false) String keyword) {
+        return success(adminService.getFramePage(pageNo, pageSize, keyword));
+    }
+
+    @GetMapping("/sessions/detail")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.SESSION_QUERY + "')")
+    public CommonResult<Map<String, Object>> getSessionDetail(@RequestParam String sessionNo) {
+        return success(adminService.getSessionDetail(sessionNo));
+    }
+
+    @GetMapping("/pipeline/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.PIPELINE_QUERY + "')")
+    public CommonResult<Map<String, Object>> getPipelinePage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getPipelinePage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/pipeline/dlq/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.PIPELINE_QUERY + "')")
+    public CommonResult<Map<String, Object>> getDeadPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getDeadPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/privacy/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.PRIVACY_QUERY + "')")
+    public CommonResult<Map<String, Object>> getPrivacyPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getPrivacyPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/logs/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.LOG_QUERY + "')")
+    public CommonResult<Map<String, Object>> getLogsPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getLogsPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/pending/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.CLARIFICATION_QUERY + "')")
+    public CommonResult<Map<String, Object>> getPendingPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getPendingPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/install/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.SHADOW_QUERY + "')")
+    public CommonResult<Map<String, Object>> getInstallPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getInstallPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/corrections/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.CORRECTION_QUERY + "')")
+    public CommonResult<Map<String, Object>> getCorrectionsPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getCorrectionsPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/beliefs/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.BELIEF_QUERY + "')")
+    public CommonResult<Map<String, Object>> getBeliefsPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getBeliefsPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/voices/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.VOICE_QUERY + "')")
+    public CommonResult<Map<String, Object>> getVoicesPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getVoicesPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/tickets/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.TICKET_QUERY + "')")
+    public CommonResult<Map<String, Object>> getTicketsPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getTicketsPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/alerts/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.ALERT_QUERY + "')")
+    public CommonResult<Map<String, Object>> getAlertsPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getAlertsPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/orders/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.ORDER_QUERY + "')")
+    public CommonResult<Map<String, Object>> getOrdersPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getOrdersPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/quotas/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.QUOTA_QUERY + "')")
+    public CommonResult<Map<String, Object>> getQuotasPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getQuotasPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/users/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.USER_QUERY + "')")
+    public CommonResult<Map<String, Object>> getUsersPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getUsersPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/families/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.HOME_QUERY + "')")
+    public CommonResult<Map<String, Object>> getFamiliesPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getFamiliesPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/subscriptions/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.SUBSCRIPTION_QUERY + "')")
+    public CommonResult<Map<String, Object>> getSubscriptionsPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getSubscriptionsPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/devices/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.DEVICE_QUERY + "')")
+    public CommonResult<Map<String, Object>> getDevicesPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getDevicesPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/shadows/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.SHADOW_QUERY + "')")
+    public CommonResult<Map<String, Object>> getShadowsPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getShadowsPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/ota/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.OTA_QUERY + "')")
+    public CommonResult<Map<String, Object>> getOtaPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getOtaPage(pageNo, pageSize, query));
+    }
+
+    @GetMapping("/pipeline/stages/page")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.PIPELINE_QUERY + "')")
+    public CommonResult<Map<String, Object>> getStagesPage(
+            @RequestParam(defaultValue = "1") int pageNo, @RequestParam(defaultValue = "30") int pageSize,
+            @RequestParam Map<String, String> query) {
+        return success(adminService.getStagesPage(pageNo, pageSize, query));
     }
 
     @GetMapping("/dashboard")
@@ -161,6 +361,13 @@ public class OmeAdminController {
                                               @Valid @RequestBody OmeAdminDeviceUpdateReqVO reqVO) {
         adminService.updateDevice(id, reqVO);
         return success(true);
+    }
+
+    @PostMapping("/devices/{id}/secret/reset")
+    @Operation(summary = "重置设备接入密钥（明文仅本次返回）")
+    @PreAuthorize("@ss.hasPermission('" + OmeAdminPermissions.DEVICE_UPDATE + "')")
+    public CommonResult<OmeDeviceAuthService.DeviceSecretResult> resetDeviceSecret(@PathVariable("id") Long id) {
+        return success(deviceAuthService.resetDeviceSecret(id));
     }
 
     @DeleteMapping("/devices/{id}")

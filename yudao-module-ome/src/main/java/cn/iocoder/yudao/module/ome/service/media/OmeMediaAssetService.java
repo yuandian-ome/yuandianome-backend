@@ -15,6 +15,8 @@ public interface OmeMediaAssetService {
 
     List<OmeMediaAssetDO> getReplayList(Long userId, Long homeId);
 
+    List<OmeMediaAssetDO> getReplayList(Long userId, Long homeId, int offset, int limit);
+
     /**
      * 校验当前用户是否有权播放指定回看视频
      */

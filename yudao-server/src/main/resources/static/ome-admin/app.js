@@ -241,30 +241,10 @@
 
   function emptyData() {
     return {
-      devices: [],
-      alerts: [],
-      users: [],
-      families: [],
-      events: [],
-      pending: [],
-      corrections: [],
-      quotas: [],
-      subscriptions: [],
-      orders: [],
-      ota: [],
-      tickets: [],
-      privacy: [],
-      logs: [],
-      sessions: [],
-      shadows: [],
-      installChecks: [],
-      beliefs: [],
-      voices: [],
-      staff: [],
-      roles: [],
-      permissionTree: [],
+      pendingBadge: 0,
+      sessionBadge: 0,
       settings: Object.assign({}, DEFAULT_SETTINGS),
-      pipeline: { model: '—', asr: '—', queue: 0, avg: '—', retry: 0, dlq: 0, timeout: 0, stages: [], jobs: [], dead: [] },
+      pipeline: { model: '—', asr: '—', queue: 0, avg: '—', retry: 0, dlq: 0, timeout: 0 },
       dashboard: {},
     };
   }
@@ -297,10 +277,6 @@
     return body.data;
   }
 
-  function getAccounts() {
-    const data = cachedData || emptyData();
-    return data.staff || [];
-  }
 
   function getData() {
     const base = emptyData();
@@ -449,10 +425,10 @@
 
   function badges(data) {
     return {
-      alerts: data.alerts.filter(function (item) { return item.status !== '已关闭'; }).length,
-      pending: data.pending.filter(function (item) { return item.status !== '已确认'; }).length,
-      tickets: data.tickets.filter(function (item) { return item.status !== '已完成'; }).length,
-      sessions: (data.sessions || []).filter(function (item) { return /采集中|上传中|处理中|上传超时|失败/.test(item.status); }).length,
+      alerts: data.alertBadge || 0,
+      pending: data.pendingBadge || 0,
+      tickets: data.ticketBadge || 0,
+      sessions: data.sessionBadge || 0,
       pipeline: data.pipeline ? data.pipeline.dlq + data.pipeline.retry : 0,
     };
   }
@@ -754,7 +730,7 @@
     if (state.page === 'users') return renderUsers(data);
     if (state.page === 'families') return renderFamilies(data);
     if (state.page === 'sessions') return renderSessions(data);
-    if (state.page === 'events') return renderEvents(data);
+    if (state.page === 'events') return renderEvents();
     if (state.page === 'beliefs') return renderBeliefs(data);
     if (state.page === 'voices') return renderVoices(data);
     if (state.page === 'frames') return renderFrames(data);
@@ -788,7 +764,7 @@
       return '<span>' + esc(day) + '</span>';
     }).join('') + '</div>' : '';
     const weekRange = weekDays.length ? '最近 7 天（' + weekDays[0] + ' ~ ' + weekDays[weekDays.length - 1] + '）' : '最近 7 天';
-    const todoAlerts = d.todoAlerts || data.alerts.filter(function (a) { return a.status !== '已关闭'; }).slice(0, 4);
+    const todoAlerts = d.todoAlerts || [];
     const alertRows = todoAlerts.length ? todoAlerts.map(function (a) {
       return '<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eef2f7;font-size:13px"><span>' + esc(a.device + ' · ' + a.type) + '</span>' + statusTag(a.level) + '</div>';
     }).join('') : '<div class="page-note" style="padding:8px 0">暂无未处理告警</div>';
@@ -837,19 +813,10 @@
     );
   }
 
-  function renderDevices(data) {
-    const list = data.devices.filter(function (item) {
-      if (!keywordHit([item.id, item.name, item.user, item.city])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.name, 'name')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!selectHit(item.city, 'city')) return false;
-      if (!selectHit(item.online ? 'online' : 'offline', 'online')) return false;
-      if (!selectHit(item.firmware, 'firmware')) return false;
-      if (qv('alert', 'all') === 'yes' && !(item.alerts > 0)) return false;
-      if (qv('alert', 'all') === 'no' && item.alerts > 0) return false;
-      return true;
-    });
+  function renderDevices() {
+    const versions = hasPerm(PERM.OTA_QUERY) ? currentListPage('ota/versions').list : [];
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       const actions = [{ label: '详情', attrs: 'data-open="device:' + esc(item.id) + '"' }];
       if (hasPerm(PERM.DEVICE_UPDATE)) {
@@ -883,14 +850,14 @@
           { value: 'online', label: '在线' },
           { value: 'offline', label: '离线' },
         ] },
-        { key: 'firmware', label: '固件版本', type: 'select', options: [{ value: 'all', label: '全部固件' }].concat((data.ota || []).map(function (v) { return { value: v.version, label: v.version }; })) },
+        { key: 'firmware', label: '固件版本', type: 'select', options: [{ value: 'all', label: '全部固件' }].concat(versions.map(function (v) { return { value: v, label: v }; })) },
         { key: 'alert', label: '告警情况', type: 'select', options: [
           { value: 'all', label: '全部设备' },
           { value: 'yes', label: '有告警' },
           { value: 'no', label: '无告警' },
         ] },
-      ], list.length, '搜索设备号、名称或用户') +
-      table(['设备号', '设备名称', '所属账号', '用户 ID', '城市', '状态', '固件', '最近事件', '操作'], rows);
+      ], page.total, '搜索设备号、名称或用户') +
+      pageTable(page, ['设备号', '设备名称', '所属账号', '用户 ID', '城市', '状态', '固件', '最近事件', '操作'], rows);
   }
 
   function checkText(ok) {
@@ -898,26 +865,13 @@
   }
 
   function renderShadows(data) {
-    const list = data.shadows.filter(function (item) {
-      if (!keywordHit([item.device, item.user, item.install, item.power])) return false;
-      if (!textHit(item.device, 'device')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!selectHit(item.online ? 'online' : 'offline', 'online')) return false;
-      if (!selectHit(item.install, 'install')) return false;
-      if (!selectHit(item.power, 'power')) return false;
-      return true;
-    });
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       return '<tr><td>' + esc(item.device) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + statusTag(item.online ? '在线' : '离线') + '</td><td>' + esc(item.door) + '</td><td>' + statusTag(item.install) + '</td><td>' + esc(item.power) + '</td><td>' + esc(item.heartbeat) + '</td><td><button class="link" data-open="shadow:' + item.device + '">详情</button></td></tr>';
     });
-    const checks = data.installChecks.filter(function (item) {
-      if (!keywordHit([item.id, item.device, item.user, item.result])) return false;
-      if (!textHit(item.device, 'device')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!selectHit(item.result, 'check')) return false;
-      return true;
-    });
-    const checkRows = checks.map(function (item) {
+    const checks = currentListPage('install');
+    const checkRows = checks.list.map(function (item) {
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.device) + '</td><td>' + statusTag(checkText(item.camera)) + '</td><td>' + statusTag(checkText(item.tof)) + '</td><td>' + statusTag(checkText(item.network)) + '</td><td>' + statusTag(item.result) + '</td><td>' + esc(item.time) + '</td><td><button class="link" data-open="install:' + item.id + '">查看</button></td></tr>';
     });
     return '<p class="page-note">设备影子记录在线、门状态、TOF 读数、安装状态、供电和心跳。首次上电要做安装自检，装错当场发现。</p>' +
@@ -946,25 +900,17 @@
           { value: '需复检', label: '需复检' },
           { value: '未通过', label: '未通过' },
         ] },
-      ], list.length, '搜索设备号或账号') +
-      table(['设备号', '所属账号', '用户 ID', '在线', '门状态', '安装', '供电', '最近心跳', '操作'], rows) +
+      ], page.total, '搜索设备号或账号') +
+      pageTable(page, ['设备号', '所属账号', '用户 ID', '在线', '门状态', '安装', '供电', '最近心跳', '操作'], rows) +
       '<div class="card" style="margin-top:14px"><h3>安装自检记录</h3>' +
-      table(['编号', '所属账号', '用户 ID', '设备号', '摄像头', 'TOF', '网络', '结果', '时间', '操作'], checkRows) +
+      pageTable(checks, ['编号', '所属账号', '用户 ID', '设备号', '摄像头', 'TOF', '网络', '结果', '时间', '操作'], checkRows) +
       '</div>';
   }
 
-  function renderSessions(data) {
-    const list = data.sessions.filter(function (item) {
-      if (!keywordHit([item.id, item.user, item.device, item.status])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(item.device, 'device')) return false;
-      if (!selectHit(item.status, 'status')) return false;
-      if (!selectHit(item.media, 'media')) return false;
-      return true;
-    });
-    const rows = list.map(function (item) {
-      const frameCount = (item.frames || []).length;
+  function renderSessions() {
+    const page = currentListPage();
+    const rows = page.list.map(function (item) {
+      const frameCount = item.frameCount;
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.openedAt) + '</td><td>' + esc(item.closedAt) + '</td><td>' + esc(item.duration) + '</td><td>' + statusTag(item.status) + '</td><td>' + item.observations + (frameCount ? ' · 图 ' + frameCount : '') + '</td><td><button class="link" data-open="session:' + item.id + '">详情</button></td></tr>';
     });
     return '<p class="page-note">一次开门到关门是一条会话。状态包括采集中、上传中、处理中、已完成、失败和上传超时。后台可看会话进度与抽帧核验图，不回放完整视频。</p>' +
@@ -990,44 +936,23 @@
           { value: '识别后已删除', label: '识别后已删除' },
           { value: '未上传', label: '未上传' },
         ] },
-      ], list.length, '搜索会话号、账号或设备号') +
-      table(['会话', '所属账号', '用户 ID', '设备号', '开门', '关门', '时长', '状态', '观测', '操作'], rows);
+      ], page.total, '搜索会话号、账号或设备号') +
+      pageTable(page, ['会话', '所属账号', '用户 ID', '设备号', '开门', '关门', '时长', '状态', '观测', '操作'], rows);
   }
 
-  function renderFrames(data) {
-    const list = [];
-    (data.sessions || []).forEach(function (s) {
-      (s.frames || []).forEach(function (f) {
-        list.push({
-          id: f.id, session: s.id, user: s.user, device: s.device, time: s.openedAt,
-          candidateId: f.candidateId, frameIndex: f.frameIndex, url: f.url, size: f.size,
-        });
-      });
-    });
-    list.sort(function (a, b) { return (b.id || 0) - (a.id || 0); });
-    const visible = list.filter(function (item) {
-      return keywordHit([item.session, item.user, item.device, item.frameIndex, item.candidateId]);
-    });
-    const rows = visible.map(function (item) {
+  function renderFrames() {
+    const page = currentListPage();
+    const rows = page.list.map(function (item) {
       return '<tr><td>' + esc(item.session) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.time) + '</td><td>' + esc(item.candidateId == null ? '—' : item.candidateId) + '</td><td>' + esc(item.frameIndex) + '</td><td><a href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer" title="点击查看原图"><img class="frame-thumb" src="' + esc(item.url) + '" alt="抽帧 ' + esc(item.frameIndex) + '" loading="lazy" /></a></td><td>' + Math.round((item.size || 0) / 1024) + ' KB</td><td><button class="link" data-open="session:' + item.session + '">会话详情</button></td></tr>';
     });
     return '<p class="page-note">服务端从每次视频 observe 中抽出的 5 张原始 JPEG。这里用于后台核验模型实际看到的画面；按最新抽帧倒序排列。</p>' +
-      queryBar([{ key: 'keyword', label: '搜索', placeholder: '会话号 / 账号 / 设备号 / 候选 / 帧号' }], visible.length, '搜索抽帧记录') +
-      table(['会话', '所属账号', '设备号', '开门时间', '候选', '帧号', '抽帧图片', '大小', '操作'], rows);
+      queryBar([{ key: 'keyword', label: '搜索', placeholder: '会话号 / 账号 / 设备号 / 候选 / 帧号' }], page.total, '搜索抽帧记录') +
+      pageTable(page, ['会话', '所属账号', '设备号', '开门时间', '候选', '帧号', '抽帧图片', '大小', '操作'], rows);
   }
 
-  function renderBeliefs(data) {
-    const list = data.beliefs.filter(function (item) {
-      if (!keywordHit([item.home, item.user, item.name, item.category, item.zone, item.status, item.source])) return false;
-      if (!textHit(item.home, 'home')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(item.name, 'name')) return false;
-      if (!textHit(item.category, 'category')) return false;
-      if (!selectHit(item.zone, 'zone')) return false;
-      if (!selectHit(item.status, 'status')) return false;
-      if (!selectHit(item.source, 'source')) return false;
-      return true;
-    });
+  function renderBeliefs() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       return '<tr><td>' + esc(item.home) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.name) + '</td><td>' + esc(item.qty) + '</td><td>' + item.conf + '%</td><td>' + esc(item.expire) + '</td><td>' + esc(item.lastSeen) + '</td><td>' + statusTag(item.status) + '</td><td>' + esc(item.source) + '</td><td><button class="link" data-open="belief:' + item.id + '">详情</button></td></tr>';
     });
@@ -1054,21 +979,13 @@
           { value: '用户补录', label: '用户补录' },
           { value: '到货核销', label: '到货核销' },
         ] },
-      ], list.length, '搜索家庭、账号、食材或分类') +
-      table(['家庭', '所属账号', '用户 ID', '食材', '数量区间', '置信度', '预估到期', '最后观测', '状态', '来源', '操作'], rows);
+      ], page.total, '搜索家庭、账号、食材或分类') +
+      pageTable(page, ['家庭', '所属账号', '用户 ID', '食材', '数量区间', '置信度', '预估到期', '最后观测', '状态', '来源', '操作'], rows);
   }
 
-  function renderVoices(data) {
-    const list = data.voices.filter(function (item) {
-      if (!keywordHit([item.id, item.user, item.device, item.asr, item.intent, item.result])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(item.device, 'device')) return false;
-      if (!textHit(item.asr, 'asr')) return false;
-      if (!selectHit(item.intent, 'intent')) return false;
-      if (!selectHit(item.result, 'result')) return false;
-      return true;
-    });
+  function renderVoices() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.asr) + '</td><td>' + esc(item.intent) + '</td><td>' + item.latency + ' ms</td><td>' + statusTag(item.result) + '</td><td>' + esc(item.time) + '</td><td><button class="link" data-open="voice:' + item.id + '">详情</button></td></tr>';
     });
@@ -1100,21 +1017,15 @@
           { value: '未执行删除', label: '未执行删除' },
           { value: '超时兜底', label: '超时兜底' },
         ] },
-      ], list.length, '搜索记录号、账号、设备或转写文本') +
-      table(['记录', '所属账号', '用户 ID', '设备号', '转写文本', '意图', '时延', '结果', '时间', '操作'], rows);
+      ], page.total, '搜索记录号、账号、设备或转写文本') +
+      pageTable(page, ['记录', '所属账号', '用户 ID', '设备号', '转写文本', '意图', '时延', '结果', '时间', '操作'], rows);
   }
 
   function renderPipeline(data) {
     const pipe = data.pipeline;
-    const jobs = pipe.jobs.filter(function (item) {
-      if (!keywordHit([item.id, item.session, item.user, item.stage, item.status])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.session, 'session')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!selectHit(item.status, 'status')) return false;
-      return true;
-    });
-    const jobRows = jobs.map(function (item) {
+    const stages = currentListPage('pipeline/stages');
+    const jobs = currentListPage();
+    const jobRows = jobs.list.map(function (item) {
       const action = /失败|超时/.test(item.status)
         ? (hasPerm(PERM.PIPELINE_UPDATE)
             ? '<button class="link" data-act="retry-job" data-id="' + item.id + '">重试</button>'
@@ -1122,10 +1033,8 @@
         : '<button class="link" data-open="job:' + item.id + '">查看</button>';
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.session) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.stage) + '</td><td>' + statusTag(item.status) + '</td><td>' + esc(item.cost) + '</td><td>' + esc(item.time) + '</td><td>' + action + '</td></tr>';
     });
-    const dead = pipe.dead.filter(function (item) {
-      return textHit(item.user, 'user');
-    });
-    const deadRows = dead.map(function (item) {
+    const dead = currentListPage('pipeline/dlq');
+    const deadRows = dead.list.map(function (item) {
       const action = hasPerm(PERM.PIPELINE_UPDATE)
         ? '<button class="link" data-act="retry-dlq" data-id="' + item.id + '">重新入队</button>'
         : '<span class="muted">—</span>';
@@ -1139,10 +1048,10 @@
         '<div class="kpi"><div class="kpi__label">当前模型</div><div class="kpi__value" style="font-size:22px">' + esc(pipe.model) + '</div><div class="kpi__sub">语音模型 ' + esc(pipe.asr) + '</div></div>' +
       '</div>' +
       '<div class="stage-grid">' +
-        pipe.stages.map(function (stage) {
+        stages.list.map(function (stage) {
           return '<div class="card"><h3>' + esc(stage.name) + '</h3><div class="kpi__value" style="font-size:22px">' + stage.ok + '</div><div class="kpi__sub">失败 ' + stage.fail + ' · ' + esc(stage.note) + '</div></div>';
         }).join('') +
-      '</div>' +
+      '</div>' + (stages.total > pageSize || stages.error || stages.loading ? pageControls(stages) : '') +
       queryBar([
         { key: 'id', label: '任务号', placeholder: '请输入任务号' },
         { key: 'session', label: '会话号', placeholder: '请输入会话号' },
@@ -1154,24 +1063,16 @@
           { value: '已完成', label: '已完成' },
           { value: '失败待重试', label: '失败待重试' },
         ] },
-      ], jobs.length, '搜索任务号、会话号或账号') +
-      table(['任务', '会话', '所属账号', '用户 ID', '当前阶段', '状态', '耗时', '时间', '操作'], jobRows) +
+      ], jobs.total, '搜索任务号、会话号或账号') +
+      pageTable(jobs, ['任务', '会话', '所属账号', '用户 ID', '当前阶段', '状态', '耗时', '时间', '操作'], jobRows) +
       '<div class="card" style="margin-top:14px"><h3>死信队列</h3>' +
-      table(['编号', '会话', '所属账号', '用户 ID', '原因', '已重试', '时间', '操作'], deadRows) +
+      pageTable(dead, ['编号', '会话', '所属账号', '用户 ID', '原因', '已重试', '时间', '操作'], deadRows) +
       '</div>';
   }
 
-  function renderAlerts(data) {
-    const list = data.alerts.filter(function (item) {
-      if (!keywordHit([item.id, item.user, item.device, item.type, item.detail, item.status])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(item.device, 'device')) return false;
-      if (!selectHit(item.type, 'type')) return false;
-      if (!selectHit(item.level, 'level')) return false;
-      if (!selectHit(item.status, 'status')) return false;
-      return true;
-    });
+  function renderAlerts() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.type) + '</td><td>' + statusTag(item.level) + '</td><td>' + esc(item.detail) + '</td><td>' + esc(item.time) + '</td><td>' + statusTag(item.status) + '</td><td><button class="link" data-open="alert:' + item.id + '">' + (hasPerm(PERM.ALERT_UPDATE) ? '处理' : '查看') + '</button></td></tr>';
     });
@@ -1196,7 +1097,7 @@
         { value: '处理中', label: '处理中' },
         { value: '已关闭', label: '已关闭' },
       ] },
-    ], list.length, '搜索告警编号、账号或设备号') + table(['编号', '所属账号', '用户 ID', '设备号', '类型', '级别', '说明', '时间', '状态', '操作'], rows);
+    ], page.total, '搜索告警编号、账号或设备号') + pageTable(page, ['编号', '所属账号', '用户 ID', '设备号', '类型', '级别', '说明', '时间', '状态', '操作'], rows);
   }
 
   function sexText(value) {
@@ -1205,15 +1106,9 @@
     return '未设置';
   }
 
-  function renderUsers(data) {
-    const list = data.users.filter(function (item) {
-      if (!keywordHit([item.id, item.name, item.phone, item.plan])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.name, 'name')) return false;
-      if (!textHit(item.phone, 'phone')) return false;
-      if (!selectHit(item.plan, 'plan')) return false;
-      return true;
-    });
+  function renderUsers() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       const actions = [{ label: '详情', attrs: 'data-open="user:' + esc(item.id) + '"' }];
       if (hasPerm(PERM.USER_UPDATE)) {
@@ -1236,7 +1131,7 @@
         { value: '已订阅', label: '已订阅' },
         { value: '待续费', label: '待续费' },
       ] },
-    ], list.length, '搜索用户 ID、姓名或手机号') + table(['用户 ID', '姓名', '手机号', '设备数', '服务', '状态', '最近活跃', '操作'], rows);
+    ], page.total, '搜索用户 ID、姓名或手机号') + pageTable(page, ['用户 ID', '姓名', '手机号', '设备数', '服务', '状态', '最近活跃', '操作'], rows);
   }
 
   function familyDevicesCell(item) {
@@ -1256,16 +1151,9 @@
     }).join('') + '</div>';
   }
 
-  function renderFamilies(data) {
-    const list = data.families.filter(function (item) {
-      if (!keywordHit([item.name, item.owner, item.device, item.city])) return false;
-      if (!textHit(item.name, 'name')) return false;
-      if (!textHit(item.owner, 'owner')) return false;
-      if (!textHit(item.device, 'device')) return false;
-      if (!selectHit(item.city, 'city')) return false;
-      if (!selectHit(item.care, 'care')) return false;
-      return true;
-    });
+  function renderFamilies() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       return '<tr><td>' + esc(item.name) + '</td><td>' + esc(item.owner) + '</td><td>' + item.members + '</td><td>' + esc(item.city) + '</td><td>' + familyDevicesCell(item) + '</td><td>' + esc(item.care) + '</td><td>' + esc(item.updated) + '</td><td><button class="link" data-open="family:' + item.id + '">详情</button></td></tr>';
     });
@@ -1288,25 +1176,88 @@
           { value: '已开启', label: '已开启' },
           { value: '未开启', label: '未开启' },
         ] },
-      ], list.length, '搜索家庭、户主或设备号') + table(['家庭', '户主', '成员', '城市', '设备', '亲情守护', '最近更新', '操作'], rows);
+      ], page.total, '搜索家庭、户主或设备号') + pageTable(page, ['家庭', '户主', '成员', '城市', '设备', '亲情守护', '最近更新', '操作'], rows);
   }
 
-  function renderEvents(data) {
-    const conf = getSettings();
-    const high = conf.confidenceHigh;
-    const mid = conf.confidenceMid;
-    const list = data.events.filter(function (item) {
-      if (!keywordHit([item.id, item.user, item.item, item.device, item.tier])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(item.item, 'item')) return false;
-      if (!textHit(item.device, 'device')) return false;
-      const tier = qv('tier', 'all');
-      if (tier === 'high' && !(item.conf >= high)) return false;
-      if (tier === 'mid' && !(item.conf >= mid && item.conf < high)) return false;
-      if (tier === 'low' && !(item.conf < mid)) return false;
-      return true;
-    });
+  const pageTimers = new Map();
+  const pageSize = 30;
+
+  function pageFilters(resource) {
+    if (['ota/versions', 'pipeline/stages', 'roles'].includes(resource)) return '';
+    if (resource === 'devices' && state.page === 'ota') {
+      return new URLSearchParams({ ota: 'yes', excludeFirmware: cachedData.latestFirmware || '',
+        user: qv('user'), device: qv('device'), keyword: qv('keyword'), firmware: qv('firmware') }).toString();
+    }
+    const query = resource === 'pipeline/dlq' ? { user: qv('user') } : state.query;
+    return new URLSearchParams(query).toString();
+  }
+
+  function loadListPage(pageNo, resource = state.page) {
+    clearTimeout(pageTimers.get(resource));
+    const snapshot = cachedData;
+    const filters = pageFilters(resource);
+    const view = state.page;
+    const request = { resource, filters, pageNo, loading: true, list: [], total: 0 };
+    const pages = snapshot.pages || (snapshot.pages = Object.create(null));
+    pages[resource] = request;
+    pageTimers.set(resource, setTimeout(async function () {
+      if (cachedData !== snapshot || state.page !== view || snapshot.pages !== pages) {
+        if (pages[resource] === request) delete pages[resource];
+        return;
+      }
+      try {
+        const params = new URLSearchParams(filters);
+        params.set('pageNo', pageNo);
+        params.set('pageSize', pageSize);
+        const result = resource === 'roles'
+          ? await Promise.all([api('/admin-api/ome/admin/roles/list'), api('/admin-api/ome/admin/roles/permission-tree')])
+              .then(([list, permissionTree]) => ({ list, permissionTree, total: list.length }))
+          : resource === 'ota/versions' ? await api('/admin-api/ome/admin/ota/versions')
+          : await api('/admin-api/ome/admin/' + resource + '/page?' + params);
+        Object.assign(request, result);
+      } catch (err) {
+        request.error = err.message || '列表加载失败';
+      }
+      request.loading = false;
+      if (cachedData !== snapshot || pages[resource] !== request || state.page !== view || snapshot.pages !== pages) return;
+      const active = document.activeElement;
+      const field = active && active.getAttribute('data-query');
+      const position = field && active.selectionStart;
+      render();
+      const input = field && document.querySelector('[data-query="' + field + '"]');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(position, position);
+      }
+    }, filters && pageNo === 1 ? 250 : 0));
+  }
+
+  function currentListPage(resource = state.page) {
+    const page = cachedData.pages && cachedData.pages[resource];
+    if (!page || page.filters !== pageFilters(resource)) loadListPage(1, resource);
+    return cachedData.pages[resource];
+  }
+
+  function pageTable(page, headers, rows) {
+    return (page.loading || page.error ? '' : table(headers, rows)) + pageControls(page);
+  }
+
+  function pageControls(page) {
+    if (page.loading) return '<p>正在加载…</p>';
+    if (page.error) return '<p>' + esc(page.error) + ' <button data-resource="' + esc(page.resource) + '" data-list-page="' + page.pageNo + '">重试</button></p>';
+    const pages = Math.max(1, Math.ceil(page.total / pageSize));
+    const navigation = '<div class="query"><button data-resource="' + esc(page.resource) + '" data-list-page="' + (page.pageNo - 1) + '"' +
+      (page.pageNo <= 1 ? ' disabled' : '') + '>上一页</button> 第 ' + page.pageNo + ' / ' + pages +
+      ' 页 <button data-resource="' + esc(page.resource) + '" data-list-page="' + (page.pageNo + 1) + '"' +
+      (page.pageNo >= pages ? ' disabled' : '') + '>下一页</button></div>';
+    return navigation;
+  }
+
+  function renderEvents() {
+    const page = currentListPage();
+    const high = page.high ?? getSettings().confidenceHigh;
+    const mid = page.mid ?? getSettings().confidenceMid;
+    const list = page.list;
     const rows = list.map(function (item) {
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.item) + '</td><td>' + item.conf + '%</td><td>' + esc(item.tier) + '</td><td>' + esc(item.clip) + '</td><td>' + esc(item.time) + '</td></tr>';
     });
@@ -1322,19 +1273,13 @@
           { value: 'mid', label: mid + '% 到 ' + high + '%' },
           { value: 'low', label: '低于 ' + mid + '%' },
         ] },
-      ], list.length, '搜索事件编号、账号、设备或食材') + table(['事件', '所属账号', '用户 ID', '设备号', '识别结果', '置信度', '处理分层', '片段', '时间'], rows);
+      ], page.total, '搜索事件编号、账号、设备或食材') +
+      pageTable(page, ['事件', '所属账号', '用户 ID', '设备号', '识别结果', '置信度', '处理分层', '片段', '时间'], rows);
   }
 
-  function renderPending(data) {
-    const list = data.pending.filter(function (item) {
-      if (!keywordHit([item.user, item.device, item.guess, item.candidates, item.status])) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(item.device, 'device')) return false;
-      if (!textHit(item.guess + ' ' + item.candidates, 'food')) return false;
-      if (!selectHit(item.status, 'status')) return false;
-      return true;
-    });
-    const rows = list.map(function (item) {
+  function renderPending() {
+    const page = currentListPage();
+    const rows = page.list.map(function (item) {
       return '<tr><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.device) + '</td><td>' + esc(item.putAt) + '</td><td>' + esc(item.guess) + '</td><td>' + esc(item.candidates) + '</td><td>' + item.conf + '%</td><td>' + esc(item.wait) + '</td><td>' + statusTag(item.status) + '</td><td><button class="link" data-open="pending:' + item.id + '">查看</button></td></tr>';
     });
     return '<p class="page-note">用户 3 到 5 秒未回应时，事件进入 App 待确认队列。后台可催办，最终由用户确认。</p>' +
@@ -1347,20 +1292,12 @@
           { value: '待用户确认', label: '待用户确认' },
           { value: '已催办', label: '已催办' },
         ] },
-      ], list.length, '搜索账号、设备号或食材') + table(['所属账号', '用户 ID', '设备号', '放入时间', '当前判断', '候选', '置信度', '等待', '状态', '操作'], rows);
+      ], page.total, '搜索账号、设备号或食材') + pageTable(page, ['所属账号', '用户 ID', '设备号', '放入时间', '当前判断', '候选', '置信度', '等待', '状态', '操作'], rows);
   }
 
-  function renderCorrections(data) {
-    const list = data.corrections.filter(function (item) {
-      if (!keywordHit([item.id, item.user, item.from, item.to, item.source, item.used])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(item.from, 'from')) return false;
-      if (!textHit(item.to, 'to')) return false;
-      if (!selectHit(item.source, 'source')) return false;
-      if (!selectHit(item.used, 'used')) return false;
-      return true;
-    });
+  function renderCorrections() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       const action = hasPerm(PERM.CORRECTION_UPDATE)
         ? '<button class="link" data-act="review-correction" data-id="' + item.id + '">审核回流</button>'
@@ -1384,16 +1321,12 @@
           { value: '已回流训练集', label: '已回流训练集' },
           { value: '待审核', label: '待审核' },
         ] },
-      ], list.length, '搜索纠错编号、账号或识别结果') + table(['编号', '所属账号', '用户 ID', '原结果', '纠正后', '来源', '回流状态', '时间', '操作'], rows);
+      ], page.total, '搜索纠错编号、账号或识别结果') + pageTable(page, ['编号', '所属账号', '用户 ID', '原结果', '纠正后', '来源', '回流状态', '时间', '操作'], rows);
   }
 
-  function renderQuotas(data) {
-    const list = data.quotas.filter(function (item) {
-      if (!keywordHit([item.user, item.userId, item.degrade ? '已降级' : '正常'])) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!selectHit(item.degrade ? '已降级' : '正常', 'status')) return false;
-      return true;
-    });
+  function renderQuotas() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       const quotaId = (item.homeId == null || item.homeId === '') ? item.userId : item.homeId;
       return '<tr><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + item.recog + ' / ' + (item.recogLimit || 60) + '</td><td>' + item.asr + ' / ' + (item.asrLimit || 60) + '</td><td>' + item.recipe + ' / ' + (item.recipeLimit || 25) + '</td><td>' + item.cost.toFixed(1) + ' 元</td><td>' + statusTag(item.degrade ? '已降级' : '正常') + '</td><td><button class="link" data-open="quota:' + esc(quotaId) + '">详情</button></td></tr>';
@@ -1406,7 +1339,7 @@
           { value: '正常', label: '正常' },
           { value: '已降级', label: '已降级' },
         ] },
-      ], list.length, '搜索所属账号或用户 ID') + table(['所属账号', '用户 ID', '识别', '开放句', '菜谱', '本月云成本', '状态', '操作'], rows);
+      ], page.total, '搜索所属账号或用户 ID') + pageTable(page, ['所属账号', '用户 ID', '识别', '开放句', '菜谱', '本月云成本', '状态', '操作'], rows);
   }
 
   function subscriptionItemsCell(item) {
@@ -1419,16 +1352,9 @@
     return '<button type="button" class="link order-summary" data-open="subscription:' + esc(item.id) + '" title="' + esc(items.map(function (line) { return line.name; }).join('、')) + '">' + label + '</button>';
   }
 
-  function renderSubscriptions(data) {
-    const list = data.subscriptions.filter(function (item) {
-      if (!keywordHit([item.id, item.device, item.deviceName, item.starter, item.starterId, item.plan, item.itemSummary, item.status])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.device + ' ' + item.deviceName, 'device')) return false;
-      if (!textHit(item.starter, 'starter')) return false;
-      if (!selectHit(item.plan, 'plan')) return false;
-      if (!selectHit(item.status, 'status')) return false;
-      return true;
-    });
+  function renderSubscriptions() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       const action = '<button class="link" data-open="subscription:' + item.id + '">详情</button>' +
         (hasPerm(PERM.SUBSCRIPTION_UPDATE)
@@ -1451,7 +1377,7 @@
           { value: '有效', label: '有效' },
           { value: '待续费', label: '待续费' },
         ] },
-      ], list.length, '搜索订阅号、设备或开启者') + table(['订阅号', '设备', '订阅开启者', '开启者 ID', '方案', '订阅项目', '价格', '开始时间', '到期日', '状态', '操作'], rows);
+      ], page.total, '搜索订阅号、设备或开启者') + pageTable(page, ['订阅号', '设备', '订阅开启者', '开启者 ID', '方案', '订阅项目', '价格', '开始时间', '到期日', '状态', '操作'], rows);
   }
 
   function orderItemsCell(item) {
@@ -1467,19 +1393,9 @@
       (skuCount > 1 ? '<span class="tag tag--info">共 ' + itemCount + ' 件</span>' : '');
   }
 
-  function renderOrders(data) {
-    const list = data.orders.filter(function (item) {
-      const itemSummary = item.itemSummary || (Array.isArray(item.items)
-        ? item.items.map(function (line) { return line.name; }).join('、')
-        : item.items);
-      if (!keywordHit([item.id, item.user, item.userId, itemSummary, item.channel, item.verify])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(itemSummary, 'items')) return false;
-      if (!selectHit(item.channel, 'channel')) return false;
-      if (!selectHit(item.verify, 'verify')) return false;
-      return true;
-    });
+  function renderOrders() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       const action = '<button class="link" data-open="order:' + item.id + '">明细</button>' +
         (hasPerm(PERM.ORDER_UPDATE)
@@ -1503,23 +1419,20 @@
           { value: '待到货', label: '待到货' },
           { value: '未下单', label: '未下单' },
         ] },
-      ], list.length, '搜索订单号、账号或商品') + table(['订单', '所属账号', '用户 ID', '渠道', '商品', '金额', '佣金', '跳转', '核销', '时间', '操作'], rows);
+      ], page.total, '搜索订单号、账号或商品') + pageTable(page, ['订单', '所属账号', '用户 ID', '渠道', '商品', '金额', '佣金', '跳转', '核销', '时间', '操作'], rows);
   }
 
-  function renderOta(data) {
-    const versions = data.ota.filter(function (item) {
-      if (!keywordHit([item.version, item.note, item.status])) return false;
-      if (!textHit(item.version, 'version')) return false;
-      if (!selectHit(item.status, 'otaStatus')) return false;
-      return true;
-    });
-    const rows = versions.map(function (item) {
+  function renderOta() {
+    const page = currentListPage();
+    const options = currentListPage('ota/versions');
+    if (options.loading || options.error) return pageControls(options);
+    const rows = page.list.map(function (item) {
       const action = hasPerm(PERM.OTA_UPDATE)
         ? '<button class="link" data-act="push-ota" data-id="' + item.version + '">推送</button>'
         : '<span class="muted">—</span>';
       return '<tr><td>' + esc(item.version) + '</td><td>' + esc(item.note) + '</td><td>' + esc(item.coverage) + '</td><td>' + statusTag(item.status) + '</td><td>' + esc(item.time) + '</td><td>' + action + '</td></tr>';
     });
-    const versionList = (data.ota || []).map(function (v) { return v.version; }).filter(Boolean);
+    const versionList = options.list.filter(Boolean);
     const sortedVersions = versionList.slice().sort(function (a, b) {
       const pa = String(a).split('.').map(Number);
       const pb = String(b).split('.').map(Number);
@@ -1530,15 +1443,9 @@
       return 0;
     });
     const latestFirmware = sortedVersions[0] || '';
-    const pending = data.devices.filter(function (item) {
-      if (latestFirmware && item.firmware === latestFirmware) return false;
-      if (!keywordHit([item.id, item.user, item.firmware, item.name])) return false;
-      if (!textHit(item.id, 'device')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!selectHit(item.firmware, 'firmware')) return false;
-      return true;
-    });
-    const devices = pending.map(function (item) {
+    cachedData.latestFirmware = latestFirmware;
+    const pending = hasPerm(PERM.DEVICE_QUERY) ? currentListPage('devices') : null;
+    const devices = (pending ? pending.list : []).map(function (item) {
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.firmware) + '</td><td>' + statusTag(item.online ? '在线' : '离线') + '</td></tr>';
     });
     return queryBar([
@@ -1551,21 +1458,14 @@
       { key: 'device', label: '待升级设备号', placeholder: '请输入设备号' },
       { key: 'user', label: '所属账号', placeholder: '请输入户主姓名' },
       { key: 'firmware', label: '当前固件', type: 'select', options: [{ value: 'all', label: '全部固件' }].concat(versionList.filter(function (v) { return v !== latestFirmware; }).map(function (v) { return { value: v, label: v }; })) },
-    ], versions.length + pending.length, '搜索固件版本、设备号或账号') +
-      '<div class="stack"><div class="card"><h3>固件版本</h3>' + table(['版本', '说明', '覆盖率', '状态', '发布时间', '操作'], rows) +
-      '</div><div class="card"><h3>待升级设备</h3>' + table(['设备号', '所属账号', '用户 ID', '当前固件', '状态'], devices) + '</div></div>';
+    ], page.total + (pending ? pending.total : 0), '搜索固件版本、设备号或账号') +
+      '<div class="stack"><div class="card"><h3>固件版本</h3>' + pageTable(page, ['版本', '说明', '覆盖率', '状态', '发布时间', '操作'], rows) +
+      '</div><div class="card"><h3>待升级设备</h3>' + (pending ? pageTable(pending, ['设备号', '所属账号', '用户 ID', '当前固件', '状态'], devices) : '无设备查看权限') + '</div></div>';
   }
 
-  function renderTickets(data) {
-    const list = data.tickets.filter(function (item) {
-      if (!keywordHit([item.id, item.user, item.userId, item.detail, item.type, item.status])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.user, 'user')) return false;
-      if (!textHit(item.detail, 'detail')) return false;
-      if (!selectHit(item.type, 'type')) return false;
-      if (!selectHit(item.status, 'status')) return false;
-      return true;
-    });
+  function renderTickets() {
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.user || '未绑定') + '</td><td>' + esc(item.userId == null ? '—' : item.userId) + '</td><td>' + esc(item.type) + '</td><td>' + esc(item.detail) + '</td><td>' + statusTag(item.status) + '</td><td>' + esc(item.time) + '</td><td><button class="link" data-open="ticket:' + item.id + '">处理</button></td></tr>';
     });
@@ -1587,19 +1487,12 @@
           { value: '处理中', label: '处理中' },
           { value: '已完成', label: '已完成' },
         ] },
-      ], list.length, '搜索工单号、账号或问题说明') + table(['工单', '所属账号', '用户 ID', '类型', '说明', '状态', '时间', '操作'], rows);
+      ], page.total, '搜索工单号、账号或问题说明') + pageTable(page, ['工单', '所属账号', '用户 ID', '类型', '说明', '状态', '时间', '操作'], rows);
   }
 
-  function renderPrivacy(data) {
-    const list = data.privacy.filter(function (item) {
-      if (!keywordHit([item.id, item.action, item.target, item.result])) return false;
-      if (!textHit(item.id, 'id')) return false;
-      if (!textHit(item.action, 'action')) return false;
-      if (!textHit(item.target, 'target')) return false;
-      if (!textHit(item.result, 'result')) return false;
-      return true;
-    });
-    const rows = list.map(function (item) {
+  function renderPrivacy() {
+    const page = currentListPage();
+    const rows = page.list.map(function (item) {
       return '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.action) + '</td><td>' + esc(item.target) + '</td><td>' + esc(item.result) + '</td><td>' + esc(item.time) + '</td></tr>';
     });
     return '<p class="page-note">后台可审计删除、授权和访问结果。不做连续影像直播，也不做人脸识别。</p>' +
@@ -1608,20 +1501,14 @@
         { key: 'action', label: '动作', placeholder: '请输入动作名称' },
         { key: 'target', label: '对象', placeholder: '请输入设备、事件或家庭' },
         { key: 'result', label: '结果', placeholder: '请输入结果关键词' },
-      ], list.length, '搜索审计编号、动作、对象或结果') + table(['编号', '动作', '对象', '结果', '时间'], rows);
+      ], page.total, '搜索审计编号、动作、对象或结果') + pageTable(page, ['编号', '动作', '对象', '结果', '时间'], rows);
   }
 
   function renderStaff(data) {
     const canUpdate = hasPerm(PERM.STAFF_UPDATE);
     const canDelete = hasPerm(PERM.STAFF_DELETE);
-    const list = getAccounts().filter(function (item) {
-      if (!keywordHit([item.username, item.name, item.phone, item.role])) return false;
-      if (!textHit(item.username, 'username')) return false;
-      if (!textHit(item.name, 'name')) return false;
-      if (!textHit(item.phone, 'phone')) return false;
-      if (!selectHit(item.role, 'role')) return false;
-      return true;
-    });
+    const page = currentListPage();
+    const list = page.list;
     const rows = list.map(function (item) {
       const items = [];
       if (canUpdate && !item.superAdmin && item.id != null) {
@@ -1646,12 +1533,14 @@
           { value: '客服', label: '客服' },
           { value: '设备运维', label: '设备运维' },
         ] },
-      ], list.length, '搜索账号、姓名或手机号') +
-      table(['账号', '姓名', '手机号', '邮箱', '角色', '状态', '创建时间', '操作'], rows);
+      ], page.total, '搜索账号、姓名或手机号') +
+      pageTable(page, ['账号', '姓名', '手机号', '邮箱', '角色', '状态', '创建时间', '操作'], rows);
   }
 
-  function renderRoles(data) {
-    const roles = data.roles || [];
+  function renderRoles() {
+    const page = currentListPage();
+    if (page.loading || page.error) return pageTable(page, [], []);
+    const roles = page.list;
     const canCreate = hasPerm(PERM.ROLE_CREATE);
     const canUpdate = hasPerm(PERM.ROLE_UPDATE);
     const canDelete = hasPerm(PERM.ROLE_DELETE);
@@ -1674,22 +1563,16 @@
       table(['角色名称', '角色编码', '状态', '已授权节点', '备注', '操作'], rows);
   }
 
-  function renderLogs(data) {
-    const list = data.logs.filter(function (item) {
-      if (!keywordHit([item.actor, item.action, item.detail])) return false;
-      if (!textHit(item.actor, 'actor')) return false;
-      if (!textHit(item.action, 'action')) return false;
-      if (!textHit(item.detail, 'detail')) return false;
-      return true;
-    });
-    const rows = list.map(function (item) {
+  function renderLogs() {
+    const page = currentListPage();
+    const rows = page.list.map(function (item) {
       return '<tr><td>' + esc(item.time) + '</td><td>' + esc(item.actor) + '</td><td>' + esc(item.action) + '</td><td>' + esc(item.detail) + '</td></tr>';
     });
     return queryBar([
       { key: 'actor', label: '操作人', placeholder: '请输入操作人' },
       { key: 'action', label: '动作', placeholder: '请输入动作' },
       { key: 'detail', label: '详情', placeholder: '请输入详情关键词' },
-    ], list.length, '搜索操作人、动作或详情') + table(['时间', '操作人', '动作', '详情'], rows);
+    ], page.total, '搜索操作人、动作或详情') + pageTable(page, ['时间', '操作人', '动作', '详情'], rows);
   }
 
   function getSettings() {
@@ -1907,9 +1790,9 @@
     }
 
     if (type === 'device') {
-      const item = data.devices.find(function (d) { return d.id === id; });
+      const item = data.pages.devices.list.find(function (d) { return d.id === id; });
       if (!item) return '';
-      const shadow = (data.shadows || []).find(function (d) { return d.device === id; });
+      const shadow = (data.pages.devices.shadows || []).find(function (d) { return d.device === id; });
       title = item.name || item.id;
       body =
         '<div class="device-hero"><img src="./assets/device-ome.png" alt="" /><div><strong>' + esc(item.name || item.id) + '</strong><div class="muted">' + esc(item.room || '') + (item.fridge ? ' · ' + esc(item.fridge) : '') + '</div></div></div>' +
@@ -1941,7 +1824,7 @@
     }
 
     if (type === 'device-edit') {
-      const item = data.devices.find(function (d) { return String(d.deviceId) === String(id); });
+      const item = data.pages.devices.list.find(function (d) { return String(d.deviceId) === String(id); });
       if (!item) return '';
       title = '编辑设备';
       body =
@@ -1967,7 +1850,7 @@
     }
 
     if (type === 'shadow') {
-      const item = data.shadows.find(function (d) { return d.device === id; });
+      const item = data.pages.shadows.list.find(function (d) { return d.device === id; });
       if (!item) return '';
       title = item.device + ' 影子';
       body =
@@ -1993,7 +1876,7 @@
     }
 
     if (type === 'install') {
-      const item = data.installChecks.find(function (d) { return d.id === id; });
+      const item = data.pages.install.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = '安装自检 ' + item.id;
       body =
@@ -2013,7 +1896,8 @@
     }
 
     if (type === 'session') {
-      const item = data.sessions.find(function (d) { return d.id === id; });
+      const item = data.sessionDetail;
+      if (!item || item.id !== id) return '<div class="drawer">正在加载会话详情…</div>';
       if (!item) return '';
       title = item.id;
       body =
@@ -2038,7 +1922,7 @@
     }
 
     if (type === 'belief') {
-      const item = data.beliefs.find(function (d) { return d.id === id; });
+      const item = data.pages.beliefs.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = item.name;
       body =
@@ -2060,7 +1944,7 @@
     }
 
     if (type === 'voice') {
-      const item = data.voices.find(function (d) { return d.id === id; });
+      const item = data.pages.voices.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = item.id;
       body =
@@ -2082,7 +1966,7 @@
     }
 
     if (type === 'job') {
-      const item = data.pipeline.jobs.find(function (d) { return d.id === id; });
+      const item = data.pages.pipeline.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = item.id;
       body =
@@ -2099,7 +1983,7 @@
     }
 
     if (type === 'alert') {
-      const item = data.alerts.find(function (d) { return d.id === id; });
+      const item = data.pages.alerts.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = item.type;
       body = '<div class="kv"><span>所属账号</span><div>' + esc(item.user || '未绑定') + '</div><span>用户 ID</span><div>' + esc(item.userId == null ? '—' : item.userId) + '</div><span>设备</span><div>' + esc(item.device) + '</div><span>说明</span><div>' + esc(item.detail) + '</div><span>时间</span><div>' + esc(item.time) + '</div><span>状态</span><div>' + esc(item.status) + '</div></div>';
@@ -2109,7 +1993,7 @@
     }
 
     if (type === 'user') {
-      const item = data.users.find(function (d) { return d.id === id; });
+      const item = data.pages.users.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = item.name;
       body = '<div class="kv"><span>用户 ID</span><div>' + esc(item.id) + '</div><span>手机号</span><div>' + esc(item.phone) + '</div><span>昵称</span><div>' + esc(item.nickname || '—') + '</div><span>邮箱</span><div>' + esc(item.email || '—') + '</div><span>性别</span><div>' + esc(sexText(item.sex)) + '</div><span>生日</span><div>' + esc(item.birthday || '—') + '</div><span>设备数</span><div>' + (item.devices == null ? 0 : item.devices) + '</div><span>服务</span><div>' + esc(item.plan) + '</div><span>最近活跃</span><div>' + esc(item.last) + '</div><span>备注</span><div>' + esc(item.mark || '—') + '</div></div>';
@@ -2120,7 +2004,7 @@
     }
 
     if (type === 'user-edit') {
-      const item = data.users.find(function (d) { return String(d.userId) === String(id); });
+      const item = data.pages.users.list.find(function (d) { return String(d.userId) === String(id); });
       if (!item) return '';
       title = '编辑用户';
       body =
@@ -2146,7 +2030,7 @@
     }
 
     if (type === 'family') {
-      const item = data.families.find(function (d) { return d.id === id; });
+      const item = data.pages.families.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = item.name;
       body = '<div class="kv"><span>户主</span><div>' + esc(item.owner) + '</div><span>成员</span><div>' + item.members + ' 人</div><span>城市</span><div>' + esc(item.city) + '</div><span>设备数</span><div>' + (item.deviceCount == null ? 0 : item.deviceCount) + ' 台</div><span>设备</span>' + familyDevicesDetail(item) + '<span>亲情守护</span><div>' + esc(item.care) + '</div><span>最近更新</span><div>' + esc(item.updated) + '</div><span>可见信号</span><div>有更新 / 长期未更新</div></div>';
@@ -2154,7 +2038,7 @@
     }
 
     if (type === 'pending') {
-      const item = data.pending.find(function (d) { return d.id === id; });
+      const item = data.pages.pending.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = '待确认食材';
       body = '<div class="kv"><span>所属账号</span><div>' + esc(item.user || '未绑定') + '</div><span>用户 ID</span><div>' + esc(item.userId == null ? '—' : item.userId) + '</div><span>设备号</span><div>' + esc(item.device) + '</div><span>放入时间</span><div>' + esc(item.putAt) + '</div><span>当前判断</span><div>' + esc(item.guess) + '</div><span>候选</span><div>' + esc(item.candidates) + '</div><span>置信度</span><div>' + item.conf + '%</div><span>等待</span><div>' + esc(item.wait) + '</div><span>状态</span><div>' + esc(item.status) + '</div></div>';
@@ -2164,7 +2048,7 @@
     }
 
     if (type === 'quota') {
-      const item = data.quotas.find(function (d) { return String(d.homeId) === String(id) || String(d.userId) === String(id); });
+      const item = data.pages.quotas.list.find(function (d) { return String(d.homeId) === String(id) || String(d.userId) === String(id); });
       if (!item) return '';
       title = (item.user || '未绑定') + ' 云配额';
       body =
@@ -2179,7 +2063,7 @@
     }
 
     if (type === 'ticket') {
-      const item = data.tickets.find(function (d) { return d.id === id; });
+      const item = data.pages.tickets.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = item.type;
       body = '<div class="kv"><span>所属账号</span><div>' + esc(item.user || '未绑定') + '</div><span>用户 ID</span><div>' + esc(item.userId == null ? '—' : item.userId) + '</div><span>类型</span><div>' + esc(item.type) + '</div><span>说明</span><div>' + esc(item.detail) + '</div><span>状态</span><div>' + esc(item.status) + '</div><span>时间</span><div>' + esc(item.time) + '</div></div>';
@@ -2189,7 +2073,7 @@
     }
 
     if (type === 'order') {
-      const item = data.orders.find(function (d) { return d.id === id; });
+      const item = data.pages.orders.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = '订单 ' + item.id;
       const lines = Array.isArray(item.items) ? item.items : [];
@@ -2225,7 +2109,7 @@
     }
 
     if (type === 'subscription') {
-      const item = data.subscriptions.find(function (d) { return d.id === id; });
+      const item = data.pages.subscriptions.list.find(function (d) { return d.id === id; });
       if (!item) return '';
       title = '订阅 ' + item.id;
       const lines = Array.isArray(item.items) ? item.items : [];
@@ -2258,9 +2142,9 @@
     }
 
     if (type === 'staff-edit') {
-      const item = (data.staff || []).find(function (d) { return String(d.id) === String(id); });
+      const item = data.pages.staff.list.find(function (d) { return String(d.id) === String(id); });
       if (!item) return '';
-      const roles = data.roles || [];
+      const roles = data.pages.staff.roles || [];
       const selected = item.roleIds || [];
       title = '编辑运营账号';
       body =
@@ -2289,7 +2173,7 @@
 
     if (type === 'role-new' || type === 'role-edit') {
       const role = type === 'role-edit'
-        ? (data.roles || []).find(function (d) { return String(d.id) === String(id); })
+        ? data.pages.roles.list.find(function (d) { return String(d.id) === String(id); })
         : null;
       if (type === 'role-edit' && !role) return '';
       title = type === 'role-new' ? '新建角色' : '编辑角色与权限';
@@ -2304,7 +2188,7 @@
           formField('排序', 'sort', role && role.sort != null ? role.sort : 10, '数字越小越靠前', 4) +
           formField('备注', 'remark', role ? role.remark : '', '选填', 255) +
           '<div class="field"><label>菜单与操作权限</label>' +
-            renderRoleTree(data.permissionTree || [], role ? role.menuIds : []) +
+            renderRoleTree(data.pages.roles.permissionTree || [], role ? role.menuIds : []) +
             '<p class="page-note" style="margin-top:8px">勾选页面或按钮权限时会自动包含其上级目录。</p>' +
           '</div>' +
         '</form>';
@@ -2834,6 +2718,13 @@
   }
 
   document.addEventListener('click', function (event) {
+    const listPage = event.target.closest('[data-list-page]');
+    if (listPage && cachedData && cachedData.pages && cachedData.pages[listPage.dataset.resource]) {
+      loadListPage(Number(listPage.dataset.listPage), listPage.dataset.resource);
+      state.resetContentScroll = true;
+      render();
+      return;
+    }
     const userMenuToggle = event.target.closest('[data-user-menu]');
     if (userMenuToggle) {
       state.userMenuOpen = !state.userMenuOpen;
@@ -2940,6 +2831,7 @@
     }
     const page = event.target.closest('[data-page]');
     if (page) {
+      if (cachedData) delete cachedData.pages;
       state.page = page.getAttribute('data-page');
       state.query = {};
       state.advancedQuery = false;
@@ -2992,6 +2884,20 @@
     if (open) {
       const target = open.getAttribute('data-open');
       state.drawer = target;
+      if (target.startsWith('session:')) {
+        const snapshot = cachedData;
+        snapshot.sessionDetail = null;
+        api('/admin-api/ome/admin/sessions/detail?sessionNo=' + encodeURIComponent(target.slice(8))).then(function (detail) {
+          if (snapshot !== cachedData || state.drawer !== target) return;
+          snapshot.sessionDetail = detail;
+          render();
+        }).catch(function (err) {
+          if (snapshot !== cachedData || state.drawer !== target) return;
+          state.drawer = null;
+          render();
+          toast(err.message || '会话加载失败');
+        });
+      }
       state.userMenuOpen = false;
       state.selectOpen = null;
       if (target === 'profile') {

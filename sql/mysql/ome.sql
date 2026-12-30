@@ -81,6 +81,8 @@ CREATE TABLE `ome_device` (
   `sn` varchar(64) NULL DEFAULT NULL COMMENT '设备序列号',
   `firmware` varchar(32) NULL DEFAULT NULL COMMENT '固件版本',
   `cert_fingerprint` varchar(128) NULL DEFAULT NULL COMMENT '证书指纹',
+  `device_secret_hash` varchar(128) NULL DEFAULT NULL COMMENT '每设备接入密钥 SHA-256 哈希；为空时回退共享密钥',
+  `device_secret_updated_at` datetime NULL DEFAULT NULL COMMENT '设备接入密钥最近签发/重置时间',
   `bound_at` datetime NULL DEFAULT NULL COMMENT '绑定时间',
   `unbind_at` datetime NULL DEFAULT NULL COMMENT '解绑时间',
   `status` varchar(16) NOT NULL DEFAULT 'bound' COMMENT 'bound / unbound / revoked',
@@ -224,7 +226,8 @@ CREATE TABLE `ome_fridge_session` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_session_no_active` (`session_no_active`),
   KEY `idx_device_id` (`device_id`),
-  KEY `idx_home_id` (`home_id`)
+  KEY `idx_home_id` (`home_id`),
+  KEY `idx_admin_page` (`tenant_id`, `deleted`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='开门会话 FridgeSession';
 
 DROP TABLE IF EXISTS `ome_media_asset`;
@@ -274,7 +277,8 @@ CREATE TABLE `ome_observation` (
   `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
   PRIMARY KEY (`id`),
-  KEY `idx_session_id` (`session_id`)
+  KEY `idx_session_id` (`session_id`),
+  KEY `idx_admin_page` (`tenant_id`, `deleted`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='观测 Observation';
 
 -- ========== 状态估计 ==========

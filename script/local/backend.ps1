@@ -46,26 +46,45 @@ function Test-PortListening {
     return [bool]$conn
 }
 
+function Get-BuildInfo {
+    $shortSha = 'unknown'
+    $branch = 'unknown'
+    try {
+        $sha = & git -C $repoRoot rev-parse --short HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $sha) { $shortSha = ("$sha").Trim() }
+        $br = & git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $br) { $branch = ("$br").Trim() }
+    } catch {
+        # 非 git 环境使用 unknown
+    }
+    $version = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmm'), $shortSha
+    return @{ Version = $version; Commit = $shortSha; Branch = $branch }
+}
+
 function Invoke-Build {
     if (-not (Test-Path $mvnCmd)) {
         throw "未找到 Maven：$mvnCmd，可通过环境变量 OME_MAVEN_HOME 指定"
     }
+    $buildInfo = Get-BuildInfo
     $oldJavaHome = $env:JAVA_HOME
     $oldPath = $env:Path
     try {
         $env:JAVA_HOME = $javaHome
         $env:Path = "$javaHome\bin;$mavenHome\bin;$oldPath"
-        Write-Host '开始编译打包 yudao-server（跳过测试）...'
+        Write-Host "开始编译打包 yudao-server（跳过测试），版本 $($buildInfo.Version) ..."
         Push-Location $repoRoot
         try {
-            & $mvnCmd -pl yudao-server -am package '-Dmaven.test.skip=true' '-q'
+            & $mvnCmd -pl yudao-server -am package '-Dmaven.test.skip=true' `
+                "-Dbuild.version=$($buildInfo.Version)" `
+                "-Dbuild.commit=$($buildInfo.Commit)" `
+                "-Dbuild.branch=$($buildInfo.Branch)" '-q'
             if ($LASTEXITCODE -ne 0) {
                 throw "编译失败，mvn 退出码 $LASTEXITCODE"
             }
         } finally {
             Pop-Location
         }
-        Write-Host '编译完成。'
+        Write-Host "编译完成，构建版本：$($buildInfo.Version)（commit=$($buildInfo.Commit)）"
     } finally {
         $env:JAVA_HOME = $oldJavaHome
         $env:Path = $oldPath

@@ -21,6 +21,11 @@ public class OmeProperties {
     public static class Device {
         /** 设备 HTTP 接入密钥，必须通过配置或环境变量提供。 */
         private String ingestSecret;
+        /**
+         * 未配置每设备独立密钥的设备是否允许回退使用共享 ingestSecret。
+         * 默认开启以兼容旧样机和本地调试；所有设备完成独立密钥切换后可关闭。
+         */
+        private Boolean allowSharedSecretFallback = true;
         /** 超过该秒数没有心跳则自动置离线（例如 WiFi 断开、设备断电） */
         private Integer heartbeatTimeoutSeconds = 120;
         /** 离线巡检任务的执行周期（毫秒） */
@@ -37,9 +42,9 @@ public class OmeProperties {
     public static class MockDeviceOnline {
         /**
          * 是否自动续期调试模拟设备的心跳，使其保持在线。
-         * 默认开启：仅对 snPrefix 前缀的开发者工具模拟设备生效，真实硬件 SN 不会命中该前缀。
+         * 默认关闭：仅明确需要本地调试时开启，且只对 snPrefix 前缀的模拟设备生效。
          */
-        private Boolean enabled = true;
+        private Boolean enabled = false;
         /** 调试模拟设备的序列号前缀（开发者工具添加设备时生成） */
         private String snPrefix = "Ome-DEV-";
     }
@@ -50,6 +55,10 @@ public class OmeProperties {
         private String rawPrefix = "raw";
         /** 回看视频服务对客户端可达的基础地址，真机预览需配置为电脑局域网 IP */
         private String replayBaseUrl = "http://127.0.0.1:3000";
+        /** Shared credential for backend-to-replay-service requests. */
+        private String replayServiceSecret;
+        /** HMAC key for short-lived media play tokens; falls back to replay/device secret when blank. */
+        private String playTokenSecret;
     }
 
     @Data

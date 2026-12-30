@@ -105,6 +105,7 @@ public class OmePhoneVisionStreamHandler extends TextWebSocketHandler {
             sendError(session, "识别会话未建立");
             return;
         }
+        live.touch();
         JsonObject msg;
         try {
             msg = JsonParser.parseString(message.getPayload()).getAsJsonObject();

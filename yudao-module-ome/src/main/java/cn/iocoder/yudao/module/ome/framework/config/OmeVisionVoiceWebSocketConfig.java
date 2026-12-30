@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.ome.framework.config;
 
 import cn.iocoder.yudao.framework.security.config.AuthorizeRequestsCustomizer;
 import cn.iocoder.yudao.module.ome.controller.app.vision.OmeVisionVoiceWebSocketHandler;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceAuthService;
 import cn.iocoder.yudao.module.ome.service.vision.OmeVisionVoiceService;
 import jakarta.annotation.Resource;
 import org.springframework.context.annotation.Bean;
@@ -18,11 +19,11 @@ public class OmeVisionVoiceWebSocketConfig implements WebSocketConfigurer {
     @Resource
     private OmeVisionVoiceService voiceService;
     @Resource
-    private OmeProperties omeProperties;
+    private OmeDeviceAuthService deviceAuthService;
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-        registry.addHandler(new OmeVisionVoiceWebSocketHandler(voiceService, omeProperties),
+        registry.addHandler(new OmeVisionVoiceWebSocketHandler(voiceService, deviceAuthService),
                         "/app-api/ome/vision/voice")
                 .setAllowedOriginPatterns("*");
     }

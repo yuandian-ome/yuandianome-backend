@@ -2,8 +2,8 @@ package cn.iocoder.yudao.module.ome.controller.app.call;
 
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
-import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
 import cn.iocoder.yudao.module.ome.service.call.OmeCallService;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceAuthService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
@@ -26,10 +26,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
-import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 import static cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId;
-import static cn.iocoder.yudao.module.ome.enums.ErrorCodeConstants.DEVICE_INGEST_UNAUTHORIZED;
 
 /**
  * 畅连通话：手机端 API + 设备端长轮询接口。
@@ -59,7 +57,7 @@ public class AppOmeCallController {
     @Resource
     private OmeCallService callService;
     @Resource
-    private OmeProperties omeProperties;
+    private OmeDeviceAuthService deviceAuthService;
 
     // ------------------------------------------------------------------
     // 手机端
@@ -149,7 +147,7 @@ public class AppOmeCallController {
             @RequestHeader(value = "X-Ome-Device-Secret", required = false) String secret,
             @RequestParam("deviceSn") String deviceSn,
             @RequestParam(value = "timeout", required = false, defaultValue = "20000") Long timeout) {
-        checkSecret(secret);
+        checkSecret(deviceSn, secret);
         try {
             Map<String, Object> data = callService.waitIncomingCall(deviceSn,
                     timeout == null ? 20_000L : timeout);
@@ -165,9 +163,9 @@ public class AppOmeCallController {
     public CommonResult<Map<String, Object>> accept(
             @RequestHeader(value = "X-Ome-Device-Secret", required = false) String secret,
             @RequestBody Map<String, Object> body) {
-        checkSecret(secret);
+        String deviceSn = str(body == null ? null : body.get("deviceSn"));
+        checkSecret(deviceSn, secret);
         try {
-            String deviceSn = str(body == null ? null : body.get("deviceSn"));
             String callId = str(body == null ? null : body.get("callId"));
             return success(callService.acceptCall(deviceSn, callId));
         } catch (Exception ex) {
@@ -183,7 +181,7 @@ public class AppOmeCallController {
             @RequestParam("deviceSn") String deviceSn,
             @RequestParam("callId") String callId,
             @RequestBody byte[] frame) {
-        checkSecret(secret);
+        checkSecret(deviceSn, secret);
         try {
             callService.pushFrame(deviceSn, callId, frame);
             return success(true);
@@ -200,7 +198,7 @@ public class AppOmeCallController {
             @RequestParam("deviceSn") String deviceSn,
             @RequestParam("callId") String callId,
             @RequestParam(value = "timeout", required = false, defaultValue = "2000") Long timeout) {
-        checkSecret(secret);
+        checkSecret(deviceSn, secret);
         try {
             OmeCallService.AudioPull pull = callService.pullAudio(deviceSn, callId,
                     timeout == null ? 2_000L : timeout);
@@ -228,7 +226,7 @@ public class AppOmeCallController {
             @RequestHeader(value = "X-Ome-Device-Secret", required = false) String secret,
             @RequestParam("deviceSn") String deviceSn,
             @RequestParam("callId") String callId) {
-        checkSecret(secret);
+        checkSecret(deviceSn, secret);
         try {
             return success(callService.getDeviceCallState(deviceSn, callId));
         } catch (Exception ex) {
@@ -242,9 +240,9 @@ public class AppOmeCallController {
     public CommonResult<Map<String, Object>> deviceEnd(
             @RequestHeader(value = "X-Ome-Device-Secret", required = false) String secret,
             @RequestBody Map<String, Object> body) {
-        checkSecret(secret);
+        String deviceSn = str(body == null ? null : body.get("deviceSn"));
+        checkSecret(deviceSn, secret);
         try {
-            String deviceSn = str(body == null ? null : body.get("deviceSn"));
             String callId = str(body == null ? null : body.get("callId"));
             String reason = str(body == null ? null : body.get("reason"));
             String message = str(body == null ? null : body.get("message"));
@@ -258,10 +256,8 @@ public class AppOmeCallController {
     // helpers
     // ------------------------------------------------------------------
 
-    private void checkSecret(String secret) {
-        if (secret == null || !secret.equals(omeProperties.getDevice().getIngestSecret())) {
-            throw exception(DEVICE_INGEST_UNAUTHORIZED);
-        }
+    private void checkSecret(String deviceSn, String secret) {
+        deviceAuthService.checkDeviceSecretBySn(deviceSn, secret);
     }
 
     private static String friendly(Exception ex) {

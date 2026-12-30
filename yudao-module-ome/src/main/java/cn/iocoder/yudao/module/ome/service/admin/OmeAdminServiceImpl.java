@@ -91,6 +91,8 @@ import cn.iocoder.yudao.module.system.service.auth.AdminAuthService;
 import cn.iocoder.yudao.module.system.service.permission.PermissionService;
 import cn.iocoder.yudao.module.system.service.permission.RoleService;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
@@ -182,44 +184,25 @@ public class OmeAdminServiceImpl implements OmeAdminService {
     @Resource private AdminUserMapper adminUserMapper;
     @Resource private AdminAuthService adminAuthService;
     @Resource private OmeDeviceShadowService shadowService;
-    @Resource private OmeAdminRbacService rbacService;
     @Resource private RoleService roleService;
     @Resource private PermissionService permissionService;
     @Resource private SecurityFrameworkService securityFrameworkService;
 
     @Override
     public Map<String, Object> getSnapshot() {
-        Context ctx = loadContext();
         Map<String, Object> data = new LinkedHashMap<>();
         // 按当前账号权限裁剪快照，无权限的模块返回空数据，避免越权读取
-        data.put("devices", hasPerm(OmeAdminPermissions.DEVICE_QUERY) ? buildDevices(ctx) : List.of());
-        data.put("alerts", hasPerm(OmeAdminPermissions.ALERT_QUERY) ? buildAlerts(ctx) : List.of());
-        data.put("users", hasPerm(OmeAdminPermissions.USER_QUERY) ? buildUsers(ctx) : List.of());
-        data.put("families", hasPerm(OmeAdminPermissions.HOME_QUERY) ? buildFamilies(ctx) : List.of());
-        data.put("events", hasPerm(OmeAdminPermissions.EVENT_QUERY) ? buildEvents(ctx) : List.of());
-        data.put("pending", hasPerm(OmeAdminPermissions.CLARIFICATION_QUERY) ? buildPending(ctx) : List.of());
-        data.put("corrections", hasPerm(OmeAdminPermissions.CORRECTION_QUERY) ? buildCorrections(ctx) : List.of());
-        data.put("quotas", hasPerm(OmeAdminPermissions.QUOTA_QUERY) ? buildQuotas(ctx) : List.of());
-        data.put("subscriptions", hasPerm(OmeAdminPermissions.SUBSCRIPTION_QUERY) ? buildSubscriptions(ctx) : List.of());
-        data.put("orders", hasPerm(OmeAdminPermissions.ORDER_QUERY) ? buildOrders(ctx) : List.of());
-        data.put("ota", hasPerm(OmeAdminPermissions.OTA_QUERY) ? buildOta() : List.of());
-        data.put("tickets", hasPerm(OmeAdminPermissions.TICKET_QUERY) ? buildTickets(ctx) : List.of());
-        data.put("privacy", hasPerm(OmeAdminPermissions.PRIVACY_QUERY) ? buildPrivacy() : List.of());
-        data.put("logs", hasPerm(OmeAdminPermissions.LOG_QUERY) ? buildLogs() : List.of());
-        data.put("sessions", hasPerm(OmeAdminPermissions.SESSION_QUERY) ? buildSessions(ctx) : List.of());
-        data.put("shadows", hasPerm(OmeAdminPermissions.SHADOW_QUERY) ? buildShadows(ctx) : List.of());
-        data.put("installChecks", hasPerm(OmeAdminPermissions.SHADOW_QUERY) ? buildInstallChecks(ctx) : List.of());
-        data.put("beliefs", hasPerm(OmeAdminPermissions.BELIEF_QUERY) ? buildBeliefs(ctx) : List.of());
-        data.put("voices", hasPerm(OmeAdminPermissions.VOICE_QUERY) ? buildVoices(ctx) : List.of());
-        data.put("pipeline", hasPerm(OmeAdminPermissions.PIPELINE_QUERY) ? buildPipeline(ctx) : Map.of());
-        data.put("staff", hasPerm(OmeAdminPermissions.STAFF_QUERY) ? rbacService.getStaffList() : List.of());
+        data.put("alertBadge", hasPerm(OmeAdminPermissions.ALERT_QUERY) ? openAlertCount() : 0);
+        data.put("pendingBadge", hasPerm(OmeAdminPermissions.CLARIFICATION_QUERY)
+                ? clarificationMapper.selectCount(new LambdaQueryWrapper<OmeClarificationDO>()
+                        .eq(OmeClarificationDO::getStatus, "pending")) : 0);
+        data.put("ticketBadge", hasPerm(OmeAdminPermissions.TICKET_QUERY) ? openTicketCount() : 0);
+        data.put("sessionBadge", hasPerm(OmeAdminPermissions.SESSION_QUERY)
+                ? sessionMapper.selectCount(new LambdaQueryWrapper<OmeFridgeSessionDO>().in(OmeFridgeSessionDO::getStatus,
+                        "CAPTURING", "UPLOADING", "PROCESSING", "UPLOAD_TIMEOUT", "FAILED")) : 0);
+        data.put("pipeline", hasPerm(OmeAdminPermissions.PIPELINE_QUERY) ? buildPipeline() : Map.of());
         data.put("settings", hasPerm(OmeAdminPermissions.SETTING_QUERY) ? getSettings() : Map.of());
         data.put("dashboard", hasPerm(OmeAdminPermissions.DASHBOARD_QUERY) ? getDashboard() : Map.of());
-        boolean roleQuery = hasPerm(OmeAdminPermissions.ROLE_QUERY);
-        boolean staffQuery = hasPerm(OmeAdminPermissions.STAFF_QUERY);
-        data.put("roles", roleQuery ? rbacService.getRoleList()
-                : staffQuery ? rbacService.getSimpleRoleList() : List.of());
-        data.put("permissionTree", roleQuery ? rbacService.getPermissionTree() : List.of());
         return data;
     }
 
@@ -229,16 +212,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
 
     @Override
     public Map<String, Object> getDashboard() {
-        Context ctx = loadContext();
-        List<Map<String, Object>> devices = buildDevices(ctx);
-        List<Map<String, Object>> pending = buildPending(ctx);
-        List<Map<String, Object>> alerts = buildAlerts(ctx);
-        List<Map<String, Object>> quotas = buildQuotas(ctx);
-        List<Map<String, Object>> subscriptions = buildSubscriptions(ctx);
-        List<Map<String, Object>> tickets = buildTickets(ctx);
-        List<Map<String, Object>> sessions = buildSessions(ctx);
-        List<Map<String, Object>> voices = buildVoices(ctx);
-        Map<String, Object> pipeline = buildPipeline(ctx);
 
         LocalDate today = LocalDate.now();
         LocalDateTime dayStart = today.atStartOfDay();
@@ -246,30 +219,22 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         LocalDateTime monthStart = today.withDayOfMonth(1).atStartOfDay();
         LocalDateTime nextMonthStart = today.withDayOfMonth(1).plusMonths(1).atStartOfDay();
 
-        long online = devices.stream().filter(item -> Boolean.TRUE.equals(item.get("online"))).count();
-        long boundDevices = devices.stream().filter(item -> "bound".equals(item.get("status"))).count();
-        long activeHomes = ctx.devices.stream()
-                .filter(device -> device.getHomeId() != null)
-                .filter(device -> "bound".equals(StrUtil.blankToDefault(device.getStatus(), "bound")))
-                .map(OmeDeviceDO::getHomeId)
-                .distinct()
-                .count();
+        Map<String, Object> deviceTotals = deviceMapper.dashboardTotals(
+                LocalDateTime.now().minusSeconds(shadowService.heartbeatTimeoutSeconds() + 1L));
 
-        // 今日识别事件直接按观测表落库时间聚合，不再使用演示常量
-        List<OmeObservationDO> todayObservations = ctx.observations.stream()
-                .filter(item -> isInRange(item.getCreateTime(), dayStart, dayEnd))
-                .toList();
-        long todayEvents = todayObservations.size();
-        int highConfidence = omeProperties.getConfidence().getHigh();
-        long silentEvents = todayObservations.stream()
-                .filter(item -> item.getConfidence() != null && item.getConfidence() >= highConfidence)
-                .count();
+        Map<LocalDate, Long> eventsByDay = new LinkedHashMap<>();
+        long silentEvents = 0;
+        for (Map<String, Object> row : observationMapper.dailyCounts(today.minusDays(6).atStartOfDay(),
+                dayEnd, omeProperties.getConfidence().getHigh())) {
+            LocalDate day = LocalDate.parse(row.get("dayKey").toString());
+            eventsByDay.put(day, ((Number) row.get("eventCount")).longValue());
+            if (day.equals(today)) {
+                silentEvents = ((Number) row.get("silentCount")).longValue();
+            }
+        }
+        long todayEvents = eventsByDay.getOrDefault(today, 0L);
         String silentRate = todayEvents == 0 ? "0%" : Math.round(silentEvents * 100.0 / todayEvents) + "%";
 
-        // 最近 7 天识别量按自然日分组统计
-        Map<LocalDate, Long> eventsByDay = ctx.observations.stream()
-                .filter(item -> item.getCreateTime() != null)
-                .collect(Collectors.groupingBy(item -> item.getCreateTime().toLocalDate(), Collectors.counting()));
         List<String> weekDays = new ArrayList<>();
         List<Long> weekBars = new ArrayList<>();
         for (int i = 6; i >= 0; i--) {
@@ -278,110 +243,124 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             weekBars.add(eventsByDay.getOrDefault(day, 0L));
         }
 
-        long pendingCount = pending.size();
-        long alertCount = alerts.stream().filter(item -> !"已关闭".equals(item.get("status"))).count();
-        long openTickets = tickets.stream().filter(item -> !"已完成".equals(item.get("status"))).count();
-        long pendingCorrections = ctx.corrections.stream()
-                .filter(item -> item.getUsedStatus() == null || "pending".equals(item.getUsedStatus()))
-                .count();
+        long pendingCount = clarificationMapper.selectCount(new LambdaQueryWrapper<OmeClarificationDO>()
+                .eq(OmeClarificationDO::getStatus, "pending"));
+        long alertCount = openAlertCount();
+        long openTickets = openTicketCount();
+        long pendingCorrections = correctionMapper.selectCount(new LambdaQueryWrapper<OmeCorrectionDO>()
+                .and(filter -> filter.isNull(OmeCorrectionDO::getUsedStatus).or().eq(OmeCorrectionDO::getUsedStatus, "pending")));
 
-        double avgCost = quotas.isEmpty() ? 0D : quotas.stream()
-                .mapToDouble(item -> ((Number) item.get("cost")).doubleValue()).average().orElse(0D);
-        long validSub = subscriptions.stream().filter(item -> "有效".equals(item.get("status"))).count();
-        List<OmeOrderDO> monthOrderList = ctx.orders.stream()
-                .filter(item -> isInRange(item.getCreateTime(), monthStart, nextMonthStart))
-                .toList();
-        double commission = monthOrderList.stream()
-                .mapToDouble(item -> item.getCommission() == null ? 0D : item.getCommission().doubleValue())
-                .sum();
+        Map<String, Object> quota = quotaMapper.dashboardTotals(OmeCloudQuotaMapper.currentPeriod(),
+                omeProperties.getQuota().getRecogLimit(), omeProperties.getQuota().getAsrLimit(),
+                omeProperties.getQuota().getRecipeLimit());
+        BigDecimal avgCost = new BigDecimal(quota.get("avgCost").toString());
+        long validSub = subscriptionMapper.selectCount(new LambdaQueryWrapper<OmeSubscriptionDO>()
+                .and(filter -> filter.isNull(OmeSubscriptionDO::getStatus).or().ne(OmeSubscriptionDO::getStatus, "renew"))
+                .and(filter -> filter.isNull(OmeSubscriptionDO::getEndTime).or()
+                        .ge(OmeSubscriptionDO::getEndTime, today.plusDays(7).atStartOfDay())));
+        Map<String, Object> monthly = orderMapper.selectMaps(new QueryWrapper<OmeOrderDO>()
+                .select("COUNT(*) AS amount", "COALESCE(SUM(commission), 0) AS commission")
+                .ge("create_time", monthStart).lt("create_time", nextMonthStart)).get(0);
+        BigDecimal commission = new BigDecimal(monthly.get("commission").toString());
 
-        long todaySessions = ctx.sessions.stream()
-                .filter(item -> isInRange(sessionTime(item), dayStart, dayEnd))
-                .count();
-        long abnormalSessions = ctx.sessions.stream()
-                .filter(item -> isInRange(sessionTime(item), dayStart, dayEnd))
-                .filter(item -> OmeSessionStatusEnum.FAILED.getStatus().equals(item.getStatus())
-                        || OmeSessionStatusEnum.UPLOAD_TIMEOUT.getStatus().equals(item.getStatus()))
-                .count();
-        long todayVoices = ctx.voices.stream()
-                .filter(item -> isInRange(item.getCreateTime(), dayStart, dayEnd))
-                .count();
+        long todaySessions = sessionMapper.selectCount(sessionWindow(dayStart, dayEnd));
+        long abnormalSessions = sessionMapper.selectCount(sessionWindow(dayStart, dayEnd)
+                .in(OmeFridgeSessionDO::getStatus, OmeSessionStatusEnum.FAILED.getStatus(),
+                        OmeSessionStatusEnum.UPLOAD_TIMEOUT.getStatus()));
+        long todayVoices = voiceMapper.selectCount(new LambdaQueryWrapper<OmeVoiceInteractionDO>()
+                .ge(OmeVoiceInteractionDO::getCreateTime, dayStart).lt(OmeVoiceInteractionDO::getCreateTime, dayEnd));
 
-        long quotaRecog = quotas.stream().mapToLong(item -> ((Number) item.get("recog")).longValue()).sum();
-        long quotaAsr = quotas.stream().mapToLong(item -> ((Number) item.get("asr")).longValue()).sum();
-        long quotaRecipe = quotas.stream().mapToLong(item -> ((Number) item.get("recipe")).longValue()).sum();
-        long quotaRecogLimit = quotas.stream().mapToLong(item -> ((Number) item.get("recogLimit")).longValue()).sum();
-        long quotaAsrLimit = quotas.stream().mapToLong(item -> ((Number) item.get("asrLimit")).longValue()).sum();
-        long quotaRecipeLimit = quotas.stream().mapToLong(item -> ((Number) item.get("recipeLimit")).longValue()).sum();
+        long quotaRecog = ((Number) quota.get("recog")).longValue();
+        long quotaAsr = ((Number) quota.get("asr")).longValue();
+        long quotaRecipe = ((Number) quota.get("recipe")).longValue();
         long quotaUsed = quotaRecog + quotaAsr + quotaRecipe;
-        long quotaLimit = quotaRecogLimit + quotaAsrLimit + quotaRecipeLimit;
+        long quotaLimit = ((Number) quota.get("totalLimit")).longValue();
         long quotaUsagePct = quotaLimit == 0 ? 0L : Math.round(quotaUsed * 100.0 / quotaLimit);
 
         Map<String, Object> dashboard = new LinkedHashMap<>();
-        dashboard.put("onlineDevices", online);
-        dashboard.put("deviceTotal", devices.size());
-        dashboard.put("boundDevices", boundDevices);
-        dashboard.put("activeHomes", activeHomes);
+        dashboard.putAll(deviceTotals);
         dashboard.put("todayEvents", todayEvents);
         dashboard.put("silentEvents", silentEvents);
         dashboard.put("silentRate", silentRate);
         dashboard.put("pending", pendingCount);
         dashboard.put("alerts", alertCount);
-        dashboard.put("avgCost", BigDecimal.valueOf(avgCost).setScale(1, RoundingMode.HALF_UP));
+        dashboard.put("avgCost", avgCost.setScale(1, RoundingMode.HALF_UP));
         dashboard.put("costTarget", omeProperties.getQuota().getCostTarget());
         dashboard.put("costLimit", omeProperties.getQuota().getCostLimit());
         dashboard.put("validSubscriptions", validSub);
-        dashboard.put("commission", BigDecimal.valueOf(commission).setScale(1, RoundingMode.HALF_UP));
-        dashboard.put("monthOrders", monthOrderList.size());
+        dashboard.put("commission", commission.setScale(1, RoundingMode.HALF_UP));
+        dashboard.put("monthOrders", monthly.get("amount"));
         dashboard.put("openTickets", openTickets);
         dashboard.put("pendingCorrections", pendingCorrections);
         dashboard.put("todaySessions", todaySessions);
         dashboard.put("abnormalSessions", abnormalSessions);
-        dashboard.put("totalSessions", sessions.size());
+        dashboard.put("totalSessions", sessionMapper.selectCount());
         dashboard.put("todayVoices", todayVoices);
-        dashboard.put("totalVoices", voices.size());
-        dashboard.put("pipelineQueue", pipeline.get("queue"));
-        dashboard.put("model", latestVisionModel(ctx));
+        dashboard.put("totalVoices", voiceMapper.selectCount());
+        dashboard.put("pipelineQueue", pipelineJobMapper.selectCount(new LambdaQueryWrapper<OmePipelineJobDO>()
+                .in(OmePipelineJobDO::getStatus, "queued", "processing")));
+        dashboard.put("model", latestVisionModel());
         dashboard.put("quotaUsagePct", quotaUsagePct);
         dashboard.put("quotaRecog", quotaRecog);
         dashboard.put("quotaAsr", quotaAsr);
         dashboard.put("quotaRecipe", quotaRecipe);
-        dashboard.put("todoAlerts", alerts.stream()
-                .filter(item -> !"已关闭".equals(item.get("status")))
-                .limit(4)
-                .toList());
+        List<Map<String, Object>> todo = new ArrayList<>();
+        List<OmeAlertEventDO> recent = alertEventMapper.selectList(openAlerts()
+                .orderByAsc(OmeAlertEventDO::getAlertNo, OmeAlertEventDO::getId).last("LIMIT 4"));
+        List<Long> deviceIds = recent.stream().map(OmeAlertEventDO::getDeviceId).filter(Objects::nonNull).distinct().toList();
+        Map<Long, OmeDeviceDO> devices = deviceIds.isEmpty() ? new HashMap<>() : deviceMapper.selectByIds(deviceIds)
+                .stream().collect(Collectors.toMap(OmeDeviceDO::getId, Function.identity()));
+        for (OmeAlertEventDO alert : recent) {
+            OmeDeviceDO device = devices.get(alert.getDeviceId());
+            todo.add(Map.of("device", device == null ? "" : StrUtil.blankToDefault(device.getSn(), String.valueOf(device.getId())),
+                    "type", displayAlertType(alert.getType()), "level", displayAlertLevel(alert.getSeverity())));
+        }
+        dashboard.put("todoAlerts", todo);
         dashboard.put("weekDays", weekDays);
         dashboard.put("weekBars", weekBars);
         dashboard.put("updatedAt", LocalDateTime.now().format(TIME_FMT));
         return dashboard;
     }
 
-    private boolean isInRange(LocalDateTime time, LocalDateTime start, LocalDateTime end) {
-        return time != null && !time.isBefore(start) && time.isBefore(end);
+    private LambdaQueryWrapper<OmeAlertEventDO> openAlerts() {
+        return new LambdaQueryWrapper<OmeAlertEventDO>().and(query -> query.isNull(OmeAlertEventDO::getStatus)
+                .or().notIn(OmeAlertEventDO::getStatus, "closed", "已关闭"));
+    }
+
+    private long openAlertCount() {
+        return alertEventMapper.selectCount(openAlerts());
+    }
+
+    private long openTicketCount() {
+        return ticketMapper.selectCount(new LambdaQueryWrapper<OmeTicketDO>().and(query -> query.isNull(OmeTicketDO::getStatus)
+                .or().notIn(OmeTicketDO::getStatus, "done", "已完成")));
     }
 
     private LocalDateTime sessionTime(OmeFridgeSessionDO session) {
         return session.getOpenedAt() != null ? session.getOpenedAt() : session.getCreateTime();
     }
 
-    private String latestVisionModel(Context ctx) {
-        String model = null;
-        LocalDateTime latest = null;
-        for (OmeObservationDO item : ctx.observations) {
-            if (StrUtil.isNotBlank(item.getModelVersion()) && item.getCreateTime() != null
-                    && (latest == null || item.getCreateTime().isAfter(latest))) {
-                latest = item.getCreateTime();
-                model = item.getModelVersion();
-            }
-        }
-        for (OmeFridgeSessionDO item : ctx.sessions) {
-            if (StrUtil.isNotBlank(item.getModelVersion())) {
-                LocalDateTime time = sessionTime(item);
-                if (latest == null || (time != null && time.isAfter(latest))) {
-                    latest = time;
-                    model = item.getModelVersion();
-                }
-            }
+    private LambdaQueryWrapper<OmeFridgeSessionDO> sessionWindow(LocalDateTime start, LocalDateTime end) {
+        return new LambdaQueryWrapper<OmeFridgeSessionDO>()
+                .and(query -> query.ge(OmeFridgeSessionDO::getOpenedAt, start).lt(OmeFridgeSessionDO::getOpenedAt, end)
+                        .or(fallback -> fallback.isNull(OmeFridgeSessionDO::getOpenedAt)
+                                .ge(OmeFridgeSessionDO::getCreateTime, start).lt(OmeFridgeSessionDO::getCreateTime, end)));
+    }
+
+    private String latestVisionModel() {
+        OmeObservationDO observation = observationMapper.selectOne(new LambdaQueryWrapper<OmeObservationDO>()
+                .select(OmeObservationDO::getModelVersion, OmeObservationDO::getCreateTime)
+                .isNotNull(OmeObservationDO::getCreateTime)
+                .apply("TRIM(model_version) <> ''")
+                .orderByDesc(OmeObservationDO::getCreateTime, OmeObservationDO::getId).last("LIMIT 1"));
+        String model = observation == null ? null : observation.getModelVersion();
+        LocalDateTime latest = observation == null ? null : observation.getCreateTime();
+        OmeFridgeSessionDO session = sessionMapper.selectOne(new LambdaQueryWrapper<OmeFridgeSessionDO>()
+                .select(OmeFridgeSessionDO::getOpenedAt, OmeFridgeSessionDO::getCreateTime, OmeFridgeSessionDO::getModelVersion)
+                .apply("TRIM(model_version) <> ''")
+                .last("ORDER BY COALESCE(opened_at, create_time) DESC, id DESC LIMIT 1"));
+        if (session != null && (latest == null || sessionTime(session) != null && sessionTime(session).isAfter(latest))) {
+            model = session.getModelVersion();
         }
         return model == null ? "—" : model;
     }
@@ -890,83 +869,63 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         homeMapper.deleteById(homeId);
     }
 
-    private Context loadContext() {
+    @Override
+    public Map<String, Object> getDevicesPage(int pageNo, int pageSize, Map<String, String> query) {
+        return devicePage(pageNo, pageSize, query, false);
+    }
+
+    @Override
+    public Map<String, Object> getShadowsPage(int pageNo, int pageSize, Map<String, String> query) {
+        return devicePage(pageNo, pageSize, query, true);
+    }
+
+    private Map<String, Object> devicePage(int pageNo, int pageSize, Map<String, String> query, boolean shadowsOnly) {
+        Page<OmeDeviceDO> page = adminPage(pageNo, pageSize);
         Context ctx = new Context();
-        ctx.homes = homeMapper.selectList();
-        ctx.homeMap = ctx.homes.stream().collect(Collectors.toMap(OmeHomeDO::getId, Function.identity(), (a, b) -> a));
-        // 只统计有效家庭成员，已停用/待接受邀请的成员不参与展示
-        ctx.members = homeMemberMapper.selectList().stream()
-                .filter(item -> item.getStatus() == null || "active".equals(item.getStatus()))
-                .toList();
-        ctx.devices = deviceMapper.selectList();
-        ctx.deviceMap = ctx.devices.stream().collect(Collectors.toMap(OmeDeviceDO::getId, Function.identity(), (a, b) -> a));
-        ctx.shadows = shadowMapper.selectList();
+        ctx.devices = deviceMapper.adminPage(page, cleanFilters(query),
+                LocalDateTime.now().minusSeconds(shadowService.heartbeatTimeoutSeconds() + 1L), shadowsOnly);
+        if (ctx.devices.isEmpty()) {
+            return shadowsOnly ? Map.of("list", List.of(), "total", page.getTotal())
+                    : Map.of("list", List.of(), "shadows", List.of(), "total", page.getTotal());
+        }
+        List<Long> ids = convertList(ctx.devices, OmeDeviceDO::getId);
+        List<Long> homes = ctx.devices.stream().map(OmeDeviceDO::getHomeId).filter(Objects::nonNull).distinct().toList();
+        ctx.homeMap = homes.isEmpty() ? new HashMap<>() : homeMapper.selectByIds(homes).stream()
+                .collect(Collectors.toMap(OmeHomeDO::getId, Function.identity()));
+        Set<Long> accounts = ctx.homeMap.values().stream().map(OmeHomeDO::getOwnerUserId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        if (!shadowsOnly) {
+            ctx.devices.stream().map(OmeDeviceDO::getUserId).filter(Objects::nonNull).forEach(accounts::add);
+        }
+        ctx.userMap = accounts.isEmpty() ? new HashMap<>() : memberUserMapper.selectByIds(accounts).stream()
+                .collect(Collectors.toMap(MemberUserDO::getId, Function.identity()));
+        ctx.shadows = shadowMapper.selectList(new LambdaQueryWrapper<OmeDeviceShadowDO>()
+                .in(OmeDeviceShadowDO::getDeviceId, ids));
         ctx.shadowMap = ctx.shadows.stream()
-                .filter(item -> item.getDeviceId() != null)
-                .collect(Collectors.toMap(OmeDeviceShadowDO::getDeviceId, Function.identity(), (a, b) -> a));
-        ctx.deviceSettings = deviceSettingMapper.selectList();
-        ctx.deviceSettingMap = ctx.deviceSettings.stream()
-                .filter(item -> item.getDeviceId() != null)
-                .collect(Collectors.toMap(OmeDeviceSettingDO::getDeviceId, Function.identity(), (a, b) -> a));
-        ctx.sessions = sessionMapper.selectList();
-        ctx.sessionMap = ctx.sessions.stream().collect(Collectors.toMap(OmeFridgeSessionDO::getId, Function.identity(), (a, b) -> a));
-        ctx.observations = observationMapper.selectList();
-        ctx.observationCountBySession = ctx.observations.stream()
-                .filter(item -> item.getSessionId() != null)
-                .collect(Collectors.groupingBy(OmeObservationDO::getSessionId, Collectors.counting()));
-        ctx.visionFramesBySession = mediaAssetMapper.selectList(new LambdaQueryWrapper<OmeMediaAssetDO>()
-                        .eq(OmeMediaAssetDO::getMediaType, "vision_frame")
-                        .eq(OmeMediaAssetDO::getStatus, "uploaded")
-                        .orderByAsc(OmeMediaAssetDO::getId))
-                .stream()
-                .filter(item -> item.getSessionId() != null)
-                .collect(Collectors.groupingBy(OmeMediaAssetDO::getSessionId));
-        ctx.beliefs = beliefMapper.selectList();
-        ctx.beliefMap = ctx.beliefs.stream().collect(Collectors.toMap(OmeInventoryBeliefDO::getId, Function.identity(), (a, b) -> a));
-        ctx.fridgeModels = fridgeModelMapper.selectList();
-        ctx.fridgeModelMap = ctx.fridgeModels.stream()
-                .collect(Collectors.toMap(OmeFridgeModelDO::getId, Function.identity(), (a, b) -> a));
-        List<OmeOrderItemDO> orderItems = orderItemMapper.selectList();
-        ctx.orderItemMap = orderItems.stream()
-                .filter(item -> item.getOrderId() != null)
-                .collect(Collectors.groupingBy(OmeOrderItemDO::getOrderId));
-        ctx.users = memberUserMapper.selectList();
-        ctx.userMap = ctx.users.stream().collect(Collectors.toMap(MemberUserDO::getId, Function.identity(), (a, b) -> a));
-        ctx.subscriptions = subscriptionMapper.selectList();
-        ctx.subscriptionItemMap = subscriptionItemMapper.selectListBySubscriptionIds(
-                        convertList(ctx.subscriptions, OmeSubscriptionDO::getId))
-                .stream().collect(Collectors.groupingBy(OmeSubscriptionItemDO::getSubscriptionId));
-        ctx.alerts = alertEventMapper.selectList();
-        ctx.corrections = correctionMapper.selectList();
-        ctx.orders = orderMapper.selectList();
-        ctx.tickets = ticketMapper.selectList();
-        ctx.voices = voiceMapper.selectList();
-        ctx.homesByUser = new java.util.HashMap<>();
-        for (OmeHomeDO home : ctx.homes) {
-            if (home.getOwnerUserId() != null) {
-                ctx.homesByUser.computeIfAbsent(home.getOwnerUserId(), key -> new ArrayList<>()).add(home);
-            }
+                .collect(Collectors.toMap(OmeDeviceShadowDO::getDeviceId, Function.identity(), (first, next) -> first));
+        if (shadowsOnly) {
+            return Map.of("list", buildShadows(ctx), "total", page.getTotal());
         }
-        for (OmeHomeMemberDO member : ctx.members) {
-            if (member.getUserId() == null || member.getHomeId() == null) {
-                continue;
-            }
-            OmeHomeDO home = ctx.homeMap.get(member.getHomeId());
-            if (home == null) {
-                continue;
-            }
-            List<OmeHomeDO> homes = ctx.homesByUser.computeIfAbsent(member.getUserId(), key -> new ArrayList<>());
-            if (homes.stream().noneMatch(item -> item.getId().equals(home.getId()))) {
-                homes.add(home);
-            }
+        ctx.deviceSettingMap = deviceSettingMapper.selectList(new LambdaQueryWrapper<OmeDeviceSettingDO>()
+                .in(OmeDeviceSettingDO::getDeviceId, ids)).stream()
+                .collect(Collectors.toMap(OmeDeviceSettingDO::getDeviceId, Function.identity(), (first, next) -> first));
+        for (OmeFridgeSessionDO latest : sessionMapper.latestOpenedByDevice(ids)) {
+            ctx.latestByDevice.put(latest.getDeviceId(), latest);
         }
-        return ctx;
+        List<Long> models = ctx.devices.stream().map(OmeDeviceDO::getModelId).filter(Objects::nonNull).distinct().toList();
+        ctx.fridgeModelMap = models.isEmpty() ? new HashMap<>() : fridgeModelMapper.selectByIds(models).stream()
+                .collect(Collectors.toMap(OmeFridgeModelDO::getId, Function.identity()));
+        List<Map<String, Object>> shadows = hasPerm(OmeAdminPermissions.SHADOW_QUERY) ? buildShadows(ctx) : List.of();
+        return Map.of("list", buildDevices(ctx), "shadows", shadows, "total", page.getTotal());
     }
 
     private List<Map<String, Object>> buildDevices(Context ctx) {
-        Map<Long, Long> alertCount = ctx.alerts.stream()
-                .filter(item -> item.getDeviceId() != null && !"已关闭".equals(item.getStatus()) && !"closed".equals(item.getStatus()))
-                .collect(Collectors.groupingBy(OmeAlertEventDO::getDeviceId, Collectors.counting()));
+        Map<Long, Long> alertCount = new HashMap<>();
+        for (Map<String, Object> row : alertEventMapper.selectMaps(new QueryWrapper<OmeAlertEventDO>()
+                .select("device_id AS deviceKey", "COUNT(*) AS amount").in("device_id", convertList(ctx.devices, OmeDeviceDO::getId))
+                .and(query -> query.isNull("status").or().notIn("status", "closed", "已关闭")).groupBy("device_id"))) {
+            alertCount.put(((Number) row.get("deviceKey")).longValue(), ((Number) row.get("amount")).longValue());
+        }
         List<Map<String, Object>> list = new ArrayList<>();
         for (OmeDeviceDO device : ctx.devices) {
             OmeHomeDO home = device.getHomeId() == null ? null : ctx.homeMap.get(device.getHomeId());
@@ -974,7 +933,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             MemberUserDO owner = accountUserId == null ? null : ctx.userMap.get(accountUserId);
             OmeDeviceShadowDO shadow = ctx.shadowMap.get(device.getId());
             OmeFridgeModelDO model = device.getModelId() == null ? null : ctx.fridgeModelMap.get(device.getModelId());
-            OmeFridgeSessionDO latestSession = latestSessionOf(ctx, device.getId());
+            OmeFridgeSessionDO latestSession = ctx.latestByDevice.get(device.getId());
             boolean online = shadowService.isOnline(device, shadow);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", StrUtil.blankToDefault(device.getSn(), String.valueOf(device.getId())));
@@ -1077,112 +1036,51 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         };
     }
 
-    private List<Map<String, Object>> buildAlerts(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeAlertEventDO alert : ctx.alerts) {
-            OmeDeviceDO device = alert.getDeviceId() == null ? null : ctx.deviceMap.get(alert.getDeviceId());
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", StrUtil.blankToDefault(alert.getAlertNo(), "AL-" + alert.getId()));
-            row.put("device", device == null ? "" : StrUtil.blankToDefault(device.getSn(), String.valueOf(device.getId())));
-            row.put("user", ownerName(ctx, alert.getHomeId()));
-            row.put("userId", ownerUserId(ctx, alert.getHomeId()));
-            row.put("type", displayAlertType(alert.getType()));
-            row.put("level", displayAlertLevel(alert.getSeverity()));
-            row.put("detail", displayAlertDetail(alert));
-            row.put("time", formatTime(alert.getCreateTime()));
-            row.put("status", displayAlertStatus(alert.getStatus()));
-            list.add(row);
+    @Override
+    public Map<String, Object> getAlertsPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = alertEventMapper.adminPage(page, cleanFilters(query));
+        for (Map<String, Object> row : rows) {
+            row.put("time", row.remove("created"));
+            row.put("level", row.remove("severityLabel"));
+            String detail = (String) row.remove("detailText");
+            String label = (String) row.remove("itemLabel");
+            String name = (String) row.remove("itemName");
+            row.put("detail", StrUtil.isNotBlank(detail) ? detail : StrUtil.isNotBlank(label)
+                    ? row.get("type") + "：" + label : StrUtil.isNotBlank(name) ? name + " 异常" : row.get("type"));
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
         }
-        list.sort(Comparator.comparing(item -> String.valueOf(item.get("id"))));
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildUsers(Context ctx) {
-        Map<Long, Long> deviceCount = ctx.devices.stream()
-                .filter(item -> item.getHomeId() != null && "bound".equals(item.getStatus()))
-                .collect(Collectors.groupingBy(OmeDeviceDO::getHomeId, Collectors.counting()));
-        // 订阅按设备归属：同一设备被多个账号添加时，各账号都可使用该设备的订阅功能
-        Map<Long, OmeSubscriptionDO> subByDevice = ctx.subscriptions.stream()
-                .filter(item -> item.getDeviceId() != null)
-                .sorted(Comparator.comparing(OmeSubscriptionDO::getId).reversed())
-                .collect(Collectors.toMap(OmeSubscriptionDO::getDeviceId, Function.identity(), (a, b) -> a));
-        Map<Long, OmeSubscriptionDO> subByUser = ctx.subscriptions.stream()
-                .filter(item -> item.getUserId() != null)
-                .sorted(Comparator.comparing(OmeSubscriptionDO::getId).reversed())
-                .collect(Collectors.toMap(OmeSubscriptionDO::getUserId, Function.identity(), (a, b) -> a));
-        Map<Long, List<OmeDeviceDO>> devicesByHome = ctx.devices.stream()
-                .filter(item -> item.getHomeId() != null && "bound".equals(item.getStatus()))
-                .collect(Collectors.groupingBy(OmeDeviceDO::getHomeId));
-        Map<Long, List<OmeHomeDO>> homesByUser = new java.util.HashMap<>();
-        for (OmeHomeDO home : ctx.homes) {
-            if (home.getOwnerUserId() != null) {
-                homesByUser.computeIfAbsent(home.getOwnerUserId(), key -> new ArrayList<>()).add(home);
-            }
+    @Override
+    public Map<String, Object> getUsersPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        Map<String, String> filters = cleanFilters(query);
+        filters.put("renewBefore", LocalDateTime.now().plusDays(7).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+        List<Map<String, Object>> rows = homeMemberMapper.adminPage(page, filters);
+        for (Map<String, Object> row : rows) {
+            row.put("mobile", row.get("phone"));
+            row.put("plan", row.remove("planLabel"));
+            row.put("last", row.remove("lastLogin"));
+            row.remove("sortId");
         }
-        for (OmeHomeMemberDO member : ctx.members) {
-            if (member.getUserId() == null || member.getHomeId() == null) {
-                continue;
-            }
-            OmeHomeDO home = ctx.homeMap.get(member.getHomeId());
-            if (home == null) {
-                continue;
-            }
-            List<OmeHomeDO> homes = homesByUser.computeIfAbsent(member.getUserId(), key -> new ArrayList<>());
-            if (homes.stream().noneMatch(item -> item.getId().equals(home.getId()))) {
-                homes.add(home);
-            }
-        }
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (MemberUserDO user : ctx.users) {
-            List<OmeHomeDO> homes = homesByUser.getOrDefault(user.getId(), Collections.emptyList());
-            // 订阅随设备走：账号作为户主或成员所在家庭内的已绑定设备均可使用订阅功能
-            OmeSubscriptionDO sub = null;
-            for (OmeHomeDO home : homes) {
-                for (OmeDeviceDO device : devicesByHome.getOrDefault(home.getId(), Collections.emptyList())) {
-                    OmeSubscriptionDO deviceSub = subByDevice.get(device.getId());
-                    if (deviceSub != null && (sub == null || deviceSub.getId() > sub.getId())) {
-                        sub = deviceSub;
-                    }
-                }
-            }
-            if (sub == null) {
-                sub = subByUser.get(user.getId());
-            }
-            long devices = homes.stream().mapToLong(home -> deviceCount.getOrDefault(home.getId(), 0L)).sum();
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", "U" + user.getId());
-            row.put("userId", user.getId());
-            row.put("name", displayName(user));
-            row.put("nickname", StrUtil.blankToDefault(user.getNickname(), ""));
-            row.put("realName", StrUtil.blankToDefault(user.getName(), ""));
-            row.put("phone", user.getMobile());
-            row.put("mobile", StrUtil.blankToDefault(user.getMobile(), ""));
-            row.put("email", StrUtil.blankToDefault(user.getEmail(), ""));
-            row.put("sex", user.getSex() == null ? 0 : user.getSex());
-            row.put("birthday", user.getBirthday() == null ? "" : user.getBirthday().toLocalDate().toString());
-            row.put("mark", StrUtil.blankToDefault(user.getMark(), ""));
-            row.put("devices", devices);
-            row.put("plan", displayUserPlan(sub));
-            row.put("statusCode", user.getStatus() == null ? 0 : user.getStatus());
-            row.put("status", user.getStatus() != null && user.getStatus() == 0 ? "正常" : "停用");
-            row.put("last", formatTime(user.getLoginDate()));
-            list.add(row);
-        }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildFamilies(Context ctx) {
-        Map<Long, Long> memberCount = ctx.members.stream()
-                .filter(item -> item.getHomeId() != null)
-                .collect(Collectors.groupingBy(OmeHomeMemberDO::getHomeId, Collectors.counting()));
-        // 同一家庭可能绑定多台设备（冰箱、摄像头等），不能只取第一台
-        Map<Long, List<OmeDeviceDO>> homeDevices = ctx.devices.stream()
-                .filter(item -> item.getHomeId() != null && "bound".equals(item.getStatus()))
-                .collect(Collectors.groupingBy(OmeDeviceDO::getHomeId));
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeHomeDO home : ctx.homes) {
-            MemberUserDO owner = ctx.userMap.get(home.getOwnerUserId());
-            List<OmeDeviceDO> devices = homeDevices.getOrDefault(home.getId(), Collections.emptyList());
+    @Override
+    public Map<String, Object> getFamiliesPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = homeMapper.adminPage(page, cleanFilters(query));
+        List<Long> ids = rows.stream().map(row -> ((Number) row.get("homeId")).longValue()).toList();
+        Map<Long, List<OmeDeviceDO>> homeDevices = ids.isEmpty() ? Map.of() :
+                deviceMapper.selectList(new LambdaQueryWrapper<OmeDeviceDO>()
+                        .select(OmeDeviceDO::getHomeId, OmeDeviceDO::getId, OmeDeviceDO::getSn, OmeDeviceDO::getName, OmeDeviceDO::getKind)
+                        .in(OmeDeviceDO::getHomeId, ids).eq(OmeDeviceDO::getStatus, "bound").orderByAsc(OmeDeviceDO::getId))
+                        .stream().collect(Collectors.groupingBy(OmeDeviceDO::getHomeId));
+        for (Map<String, Object> row : rows) {
+            List<OmeDeviceDO> devices = homeDevices.getOrDefault(((Number) row.get("homeId")).longValue(), List.of());
             String deviceSnJoined = devices.stream()
                     .map(device -> StrUtil.blankToDefault(device.getSn(), String.valueOf(device.getId())))
                     .collect(Collectors.joining("、"));
@@ -1194,126 +1092,108 @@ public class OmeAdminServiceImpl implements OmeAdminService {
                 deviceRow.put("kind", StrUtil.blankToDefault(device.getKind(), "ome"));
                 deviceRows.add(deviceRow);
             }
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", "H-" + home.getId());
-            row.put("homeId", home.getId());
-            row.put("name", home.getName());
-            row.put("owner", displayName(owner));
-            row.put("members", memberCount.getOrDefault(home.getId(), 0L));
-            row.put("city", StrUtil.blankToDefault(home.getCity(), ""));
             row.put("device", StrUtil.blankToDefault(deviceSnJoined, "—"));
-            row.put("deviceCount", devices.size());
             row.put("devices", deviceRows);
-            row.put("care", Boolean.TRUE.equals(home.getCareEnabled()) ? "已开启" : "未开启");
-            row.put("updated", formatTime(home.getUpdateTime()));
-            list.add(row);
+            row.put("deviceCount", devices.size());
+            row.remove("sortId");
+            row.put("owner", row.remove("ownerName"));
         }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildEvents(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeObservationDO item : ctx.observations) {
-            Long homeId = observationHomeId(ctx, item);
-            OmeDeviceDO device = ctx.deviceMap.get(item.getDeviceId());
-            int conf = item.getConfidence() == null ? 0 : item.getConfidence();
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", "EV-" + item.getId());
-            row.put("device", device == null ? "" : device.getSn());
-            row.put("user", ownerName(ctx, homeId));
-            row.put("userId", ownerUserId(ctx, homeId));
-            row.put("item", StrUtil.blankToDefault(item.getName(), ""));
-            row.put("conf", conf);
-            row.put("tier", confidenceTier(conf));
-            row.put("time", formatTime(item.getCreateTime()));
-            // 片段处理结果的展示文案由系统隐私策略派生，不再在观测表冗余存储
-            row.put("clip", opsSettingService.isClipDeleteEnabled() ? "识别后已删除" : "已保留");
-            list.add(row);
-        }
-        return list;
-    }
-
-    private List<Map<String, Object>> buildPending(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeClarificationDO item : clarificationMapper.selectList()) {
-            if (!"pending".equals(item.getStatus())) {
-                continue;
+    private Map<String, String> cleanFilters(Map<String, String> query) {
+        Map<String, String> filters = new LinkedHashMap<>();
+        query.forEach((key, value) -> {
+            if (StrUtil.isNotBlank(value)) {
+                filters.put(key, value.trim());
             }
-            Long homeId = clarificationHomeId(ctx, item);
-            OmeDeviceDO device = item.getDeviceId() == null ? null : ctx.deviceMap.get(item.getDeviceId());
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", "PD-" + item.getId());
-            row.put("user", ownerName(ctx, homeId));
-            row.put("userId", ownerUserId(ctx, homeId));
-            row.put("device", device == null ? "" : device.getSn());
-            row.put("putAt", formatTime(item.getCreateTime()));
-            // 当前判断、候选与置信度从关联库存信念与选项 JSON 派生
-            OmeInventoryBeliefDO belief = item.getBeliefId() == null ? null : ctx.beliefMap.get(item.getBeliefId());
-            row.put("guess", belief != null && StrUtil.isNotBlank(belief.getName()) ? belief.getName() : item.getQuestion());
-            row.put("candidates", joinOptions(item.getOptionsJson()));
-            row.put("conf", belief == null || belief.getConfidence() == null ? 0 : belief.getConfidence());
-            row.put("wait", waitText(item.getCreateTime()));
-            row.put("status", item.getUrgeCount() != null && item.getUrgeCount() > 0 ? "已催办" : "待用户确认");
-            list.add(row);
-        }
-        return list;
+        });
+        return filters;
     }
 
-    private List<Map<String, Object>> buildCorrections(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeCorrectionDO item : ctx.corrections) {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", item.getCorrectionNo());
-            row.put("user", item.getUserId() == null ? "未绑定" : StrUtil.blankToDefault(displayName(ctx.userMap.get(item.getUserId())), "未绑定"));
-            row.put("userId", item.getUserId());
-            row.put("from", item.getFromName());
-            row.put("to", item.getToName());
-            row.put("source", displayCorrectionSource(item.getSource()));
-            row.put("time", formatTime(item.getCreateTime()));
-            row.put("used", displayCorrectionStatus(item.getUsedStatus()));
-            list.add(row);
+    @Override
+    public Map<String, Object> getEventPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        Map<String, String> filters = cleanFilters(query);
+        int high = omeProperties.getConfidence().getHigh();
+        int mid = omeProperties.getConfidence().getMid();
+        List<Map<String, Object>> rows = observationMapper.eventPage(page, filters, high, mid);
+        String clip = opsSettingService.isClipDeleteEnabled() ? "识别后已删除" : "已保留";
+        for (Map<String, Object> row : rows) {
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
+            row.put("time", row.remove("eventTime"));
+            row.put("clip", clip);
         }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal(), "high", high, "mid", mid);
     }
 
-    private List<Map<String, Object>> buildQuotas(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        // 云配额按当前自然月展示，避免把历史账期误认为本月用量
-        List<Long> homeIds = convertList(ctx.homes, OmeHomeDO::getId);
-        if (CollUtil.isEmpty(homeIds)) {
-            return list;
+    @Override
+    public Map<String, Object> getPendingPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = clarificationMapper.adminPage(page, cleanFilters(query));
+        for (Map<String, Object> row : rows) {
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
+            row.put("candidates", joinOptions((String) row.remove("optionsJson")));
+            String created = (String) row.remove("created");
+            LocalDateTime time = created == null ? null : LocalDateTime.parse(created.replace(' ', 'T'));
+            row.put("putAt", formatTime(time));
+            row.put("wait", waitText(time));
         }
-        for (OmeCloudQuotaDO item : quotaMapper.selectListByHomeIdsAndPeriod(homeIds, OmeCloudQuotaMapper.currentPeriod())) {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("user", ownerName(ctx, item.getHomeId()));
-            row.put("userId", ownerUserId(ctx, item.getHomeId()));
-            row.put("homeId", item.getHomeId());
-            row.put("recog", nvl(item.getRecogUsed()));
-            row.put("recogLimit", nvl(item.getRecogLimit(), omeProperties.getQuota().getRecogLimit()));
-            row.put("asr", nvl(item.getAsrUsed()));
-            row.put("asrLimit", nvl(item.getAsrLimit(), omeProperties.getQuota().getAsrLimit()));
-            row.put("recipe", nvl(item.getRecipeUsed()));
-            row.put("recipeLimit", nvl(item.getRecipeLimit(), omeProperties.getQuota().getRecipeLimit()));
-            row.put("cost", item.getCost() == null ? 0D : item.getCost().doubleValue());
-            row.put("degrade", Boolean.TRUE.equals(item.getDegrade()));
-            list.add(row);
-        }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildSubscriptions(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeSubscriptionDO item : ctx.subscriptions) {
-            // 订阅按设备归属，user_id 为订阅开启者（首次开通/购买该订阅的账号）
-            OmeDeviceDO device = item.getDeviceId() == null ? null : ctx.deviceMap.get(item.getDeviceId());
-            MemberUserDO starter = item.getUserId() == null ? null : ctx.userMap.get(item.getUserId());
-            List<OmeSubscriptionItemDO> subscriptionItems = ctx.subscriptionItemMap == null
-                    ? Collections.emptyList()
-                    : ctx.subscriptionItemMap.getOrDefault(item.getId(), Collections.emptyList());
-            if (CollUtil.isEmpty(subscriptionItems)) {
-                // 存量订阅未落明细时按方案目录兜底
-                subscriptionItems = SubscriptionPlanCatalog.defaultItems(item.getPlanCode(), item.getId());
+    @Override
+    public Map<String, Object> getCorrectionsPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = correctionMapper.adminPage(page, cleanFilters(query));
+        for (Map<String, Object> row : rows) {
+            row.put("time", row.remove("created"));
+            row.put("from", row.remove("fromName"));
+            row.put("to", row.remove("toName"));
+            row.put("used", row.remove("usedLabel"));
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
+        }
+        return Map.of("list", rows, "total", page.getTotal());
+    }
+
+    @Override
+    public Map<String, Object> getQuotasPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        Map<String, String> filters = cleanFilters(query);
+        filters.put("period", OmeCloudQuotaMapper.currentPeriod());
+        List<Map<String, Object>> rows = quotaMapper.adminPage(page, filters);
+        for (Map<String, Object> row : rows) {
+            row.put("degrade", "已降级".equals(row.remove("statusLabel")));
+            row.putIfAbsent("recogLimit", omeProperties.getQuota().getRecogLimit());
+            row.putIfAbsent("asrLimit", omeProperties.getQuota().getAsrLimit());
+            row.putIfAbsent("recipeLimit", omeProperties.getQuota().getRecipeLimit());
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
+        }
+        return Map.of("list", rows, "total", page.getTotal());
+    }
+
+    @Override
+    public Map<String, Object> getSubscriptionsPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        Map<String, String> filters = cleanFilters(query);
+        filters.put("renewBefore", LocalDate.now().plusDays(7).toString());
+        filters.put("defaults", String.join("、", SubscriptionPlanCatalog.allFeatures().values()));
+        List<Map<String, Object>> rows = subscriptionMapper.adminPage(page, filters);
+        List<Long> ids = rows.stream().map(row -> ((Number) row.get("sortId")).longValue()).toList();
+        Map<Long, List<OmeSubscriptionItemDO>> bySubscription = subscriptionItemMapper.selectListBySubscriptionIds(ids)
+                .stream().collect(Collectors.groupingBy(OmeSubscriptionItemDO::getSubscriptionId));
+        for (Map<String, Object> row : rows) {
+            Long subscriptionId = ((Number) row.get("sortId")).longValue();
+            List<OmeSubscriptionItemDO> subscriptionItems = bySubscription.getOrDefault(subscriptionId, List.of());
+            String planCode = (String) row.remove("planCode");
+            if (subscriptionItems.isEmpty()) {
+                subscriptionItems = SubscriptionPlanCatalog.defaultItems(planCode, subscriptionId);
             }
+            row.remove("sortId");
             List<Map<String, Object>> itemRows = new ArrayList<>();
             for (OmeSubscriptionItemDO subscriptionItem : subscriptionItems) {
                 Map<String, Object> itemRow = new LinkedHashMap<>();
@@ -1324,44 +1204,29 @@ public class OmeAdminServiceImpl implements OmeAdminService {
                 itemRows.add(itemRow);
             }
             List<String> enabledNames = itemRows.stream()
-                    .filter(row -> Boolean.TRUE.equals(row.get("enabled")))
-                    .map(row -> String.valueOf(row.get("name")))
+                    .filter(feature -> Boolean.TRUE.equals(feature.get("enabled")))
+                    .map(feature -> String.valueOf(feature.get("name")))
                     .toList();
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", "SUB-" + item.getId());
-            row.put("deviceId", item.getDeviceId());
-            row.put("device", device == null ? "—" : StrUtil.blankToDefault(device.getSn(), String.valueOf(device.getId())));
-            row.put("deviceName", device == null ? "" : StrUtil.blankToDefault(device.getName(), ""));
-            row.put("starter", starter == null ? "未绑定" : StrUtil.blankToDefault(displayName(starter), "未绑定"));
-            row.put("starterId", item.getUserId());
-            row.put("plan", item.getPlanName());
+            row.put("plan", row.remove("planName"));
             row.put("items", itemRows);
             row.put("itemSummary", String.join("、", enabledNames));
             row.put("itemCount", enabledNames.size());
-            row.put("price", displayPrice(item.getPrice(), item.getBillingCycle()));
-            row.put("startTime", formatTime(item.getStartTime()));
-            row.put("expire", item.getEndTime() == null ? "" : item.getEndTime().toLocalDate().format(DATE_FMT));
-            row.put("autoRenew", Boolean.TRUE.equals(item.getAutoRenew()) ? "自动续费" : "手动续费");
-            row.put("status", displaySubStatus(item));
-            list.add(row);
+            row.put("price", displayPrice((BigDecimal) row.remove("price"), (String) row.remove("billingCycle")));
         }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildOrders(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeOrderDO item : ctx.orders) {
-            // 订单归属账号（user_id）
-            MemberUserDO user = item.getUserId() == null ? null : ctx.userMap.get(item.getUserId());
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", item.getOrderNo());
-            row.put("user", StrUtil.blankToDefault(displayName(user), "未绑定"));
-            row.put("userId", item.getUserId());
-            row.put("channel", StrUtil.blankToDefault(item.getChannel(), item.getPlatform()));
-            row.put("platform", item.getPlatform());
-            row.put("status", item.getStatus());
-            // 订单商品以结构化明细返回，列表只展示摘要，完整明细在详情抽屉中展开
-            List<OmeOrderItemDO> orderItems = ctx.orderItemMap.getOrDefault(item.getId(), Collections.emptyList());
+    @Override
+    public Map<String, Object> getOrdersPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = orderMapper.adminPage(page, cleanFilters(query));
+        List<Long> ids = rows.stream().map(row -> ((Number) row.get("sortId")).longValue()).toList();
+        Map<Long, List<OmeOrderItemDO>> byOrder = ids.isEmpty() ? Map.of() :
+                orderItemMapper.selectList(new LambdaQueryWrapper<OmeOrderItemDO>()
+                        .in(OmeOrderItemDO::getOrderId, ids).orderByAsc(OmeOrderItemDO::getId))
+                        .stream().collect(Collectors.groupingBy(OmeOrderItemDO::getOrderId));
+        for (Map<String, Object> row : rows) {
+            List<OmeOrderItemDO> orderItems = byOrder.getOrDefault(((Number) row.get("sortId")).longValue(), List.of());
             List<Map<String, Object>> itemRows = new ArrayList<>();
             int itemCount = 0;
             for (OmeOrderItemDO orderItem : orderItems) {
@@ -1382,20 +1247,37 @@ public class OmeAdminServiceImpl implements OmeAdminService {
                     .collect(Collectors.joining("、")));
             row.put("skuCount", itemRows.size());
             row.put("itemCount", itemCount);
-            row.put("amount", item.getAmount() == null ? 0D : item.getAmount().doubleValue());
-            row.put("freight", item.getFreight() == null ? 0D : item.getFreight().doubleValue());
-            row.put("commission", item.getCommission() == null ? 0D : item.getCommission().doubleValue());
-            row.put("jump", displayOrderJump(item.getJumpStatus()));
-            row.put("verify", displayOrderVerify(item.getVerifyStatus()));
-            row.put("time", formatTime(item.getCreateTime()));
-            list.add(row);
+            row.put("time", row.remove("created"));
+            row.put("verify", row.remove("verifyLabel"));
+            row.put("jump", displayOrderJump((String) row.remove("jumpStatus")));
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
         }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildOta() {
+    @Override
+    public Map<String, Object> getFirmwareVersions() {
+        List<String> versions = firmwareMapper.selectObjs(new QueryWrapper<OmeFirmwareDO>()
+                        .select("DISTINCT version").isNotNull("version").orderByAsc("version"))
+                .stream().map(Object::toString).toList();
+        return Map.of("list", versions);
+    }
+
+    @Override
+    public Map<String, Object> getOtaPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<OmeFirmwareDO> page = adminPage(pageNo, pageSize);
+        Map<String, String> filters = cleanFilters(query);
+        QueryWrapper<OmeFirmwareDO> wrapper = new QueryWrapper<>();
+        String status = "CASE COALESCE(status, 'gray') WHEN 'gray' THEN '灰度中' WHEN 'full' THEN '已全量' ELSE status END";
+        String selected = filters.remove("otaStatus");
+        if (selected != null && !"all".equals(selected)) {
+            wrapper.apply(status + " = {0}", selected);
+        }
+        applyTextFilters(wrapper, filters, Map.of("version", "version", "note", "note", "statusLabel", status));
+        firmwareMapper.selectPage(page, wrapper.orderByDesc("id"));
         List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeFirmwareDO item : firmwareMapper.selectList()) {
+        for (OmeFirmwareDO item : page.getRecords()) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("version", item.getVersion());
             row.put("note", item.getNote());
@@ -1404,31 +1286,49 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             row.put("time", item.getPublishedAt() == null ? "" : item.getPublishedAt().format(DATE_FMT));
             list.add(row);
         }
-        return list;
+        return Map.of("list", list, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildTickets(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeTicketDO item : ctx.tickets) {
-            OmeDeviceDO device = item.getDeviceId() == null ? null : ctx.deviceMap.get(item.getDeviceId());
-            MemberUserDO reporter = item.getUserId() == null ? null : ctx.userMap.get(item.getUserId());
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", item.getTicketNo());
-            row.put("user", reporter != null ? displayName(reporter) : "未绑定");
-            row.put("userId", item.getUserId());
-            row.put("device", device == null ? "" : StrUtil.blankToDefault(device.getSn(), ""));
-            row.put("type", item.getType());
-            row.put("detail", item.getDetail());
-            row.put("status", displayTicketStatus(item.getStatus()));
-            row.put("time", formatTime(item.getCreateTime()));
-            list.add(row);
+    @Override
+    public Map<String, Object> getTicketsPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = ticketMapper.adminPage(page, cleanFilters(query));
+        for (Map<String, Object> row : rows) {
+            row.put("time", row.remove("created"));
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
         }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildPrivacy() {
+    private <T> void applyTextFilters(QueryWrapper<T> wrapper, Map<String, String> query, Map<String, String> fields) {
+        Map<String, String> filters = cleanFilters(query);
+        fields.forEach((key, column) -> {
+            if (filters.containsKey(key)) {
+                wrapper.apply("INSTR(" + column + ", {0}) > 0", filters.get(key));
+            }
+        });
+        String keyword = filters.get("keyword");
+        if (keyword != null) {
+            wrapper.and(group -> fields.values().forEach(column ->
+                    group.or().apply("INSTR(" + column + ", {0}) > 0", keyword)));
+        }
+    }
+
+    @Override
+    public Map<String, Object> getPrivacyPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<OmePrivacyAuditDO> page = adminPage(pageNo, pageSize);
+        String target = """
+                COALESCE(NULLIF(CONCAT_WS(' ', CASE target_type
+                    WHEN 'session' THEN '会话' WHEN 'device' THEN '设备' WHEN 'user' THEN '用户'
+                    WHEN 'home' THEN '家庭' WHEN 'console' THEN '运营后台' ELSE NULLIF(TRIM(target_type), '') END,
+                    NULLIF(TRIM(target_id), '')), ''), '—')
+                """;
+        QueryWrapper<OmePrivacyAuditDO> wrapper = new QueryWrapper<>();
+        applyTextFilters(wrapper, query, Map.of("id", "audit_no", "action", "action", "target", target, "result", "result"));
+        privacyAuditMapper.selectPage(page, wrapper.orderByDesc("id"));
         List<Map<String, Object>> list = new ArrayList<>();
-        for (OmePrivacyAuditDO item : privacyAuditMapper.selectList()) {
+        for (OmePrivacyAuditDO item : page.getRecords()) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", item.getAuditNo());
             row.put("action", item.getAction());
@@ -1440,14 +1340,17 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             row.put("time", formatTime(item.getCreateTime()));
             list.add(row);
         }
-        return list;
+        return Map.of("list", list, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildLogs() {
-        List<OmeOpsLogDO> logs = opsLogMapper.selectList(new LambdaQueryWrapper<OmeOpsLogDO>()
-                .orderByDesc(OmeOpsLogDO::getId));
+    @Override
+    public Map<String, Object> getLogsPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<OmeOpsLogDO> page = adminPage(pageNo, pageSize);
+        QueryWrapper<OmeOpsLogDO> wrapper = new QueryWrapper<>();
+        applyTextFilters(wrapper, query, Map.of("actor", "actor", "action", "action", "detail", "detail"));
+        opsLogMapper.selectPage(page, wrapper.orderByDesc("id"));
         List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeOpsLogDO item : logs) {
+        for (OmeOpsLogDO item : page.getRecords()) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("time", formatTime(item.getCreateTime()));
             row.put("actor", item.getActor());
@@ -1457,12 +1360,85 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             row.put("result", StrUtil.blankToDefault(item.getResult(), "success"));
             list.add(row);
         }
-        return list;
+        return Map.of("list", list, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildSessions(Context ctx) {
+    private void loadSessionRefs(Context ctx, Collection<Long> ids) {
+        List<Long> missing = ids.stream().filter(Objects::nonNull).distinct()
+                .filter(id -> !ctx.sessionMap.containsKey(id)).toList();
+        for (int offset = 0; offset < missing.size(); offset += 500) {
+            sessionMapper.selectList(new LambdaQueryWrapper<OmeFridgeSessionDO>()
+                    .select(OmeFridgeSessionDO::getId, OmeFridgeSessionDO::getHomeId, OmeFridgeSessionDO::getSessionNo)
+                    .in(OmeFridgeSessionDO::getId, missing.subList(offset, Math.min(offset + 500, missing.size()))))
+                    .forEach(session -> ctx.sessionMap.put(session.getId(), session));
+        }
+    }
+
+    private <T> Page<T> adminPage(int pageNo, int pageSize) {
+        Page<T> page = new Page<>(Math.max(1, pageNo), Math.min(100, Math.max(1, pageSize)));
+        page.setOptimizeCountSql(false);
+        return page;
+    }
+
+    @Override
+    public Map<String, Object> getSessionPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<OmeFridgeSessionDO> page = adminPage(pageNo, pageSize);
+        List<OmeFridgeSessionDO> sessions = sessionMapper.sessionPage(page, cleanFilters(query));
+        return Map.of("list", buildSessions(sessions, false), "total", page.getTotal());
+    }
+
+    @Override
+    public Map<String, Object> getFramePage(int pageNo, int pageSize, String keyword) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = sessionMapper.framePage(page, StrUtil.trimToNull(keyword));
+        for (Map<String, Object> row : rows) {
+            row.put("session", row.remove("sessionNo"));
+            row.put("user", row.remove("ownerName"));
+            row.put("time", row.remove("openedAt"));
+        }
+        return Map.of("list", rows, "total", page.getTotal());
+    }
+
+    @Override
+    public Map<String, Object> getSessionDetail(String sessionNo) {
+        OmeFridgeSessionDO session = sessionMapper.selectBySessionNo(sessionNo);
+        if (session == null) {
+            throw exception(SESSION_NOT_EXISTS);
+        }
+        return buildSessions(List.of(session), true).get(0);
+    }
+
+    private Map<Long, Long> sessionCounts(List<Map<String, Object>> rows) {
+        Map<Long, Long> counts = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            counts.put(((Number) row.get("sid")).longValue(), ((Number) row.get("amount")).longValue());
+        }
+        return counts;
+    }
+
+    private List<Map<String, Object>> buildSessions(List<OmeFridgeSessionDO> sessions, boolean detail) {
+        if (sessions.isEmpty()) {
+            return List.of();
+        }
+        Context ctx = new Context();
+        List<Long> deviceIds = sessions.stream().map(OmeFridgeSessionDO::getDeviceId).filter(Objects::nonNull).distinct().toList();
+        List<Long> homeIds = sessions.stream().map(OmeFridgeSessionDO::getHomeId).filter(Objects::nonNull).distinct().toList();
+        ctx.deviceMap = deviceIds.isEmpty() ? new HashMap<>() : deviceMapper.selectByIds(deviceIds).stream()
+                .collect(Collectors.toMap(OmeDeviceDO::getId, Function.identity()));
+        ctx.homeMap = homeIds.isEmpty() ? new HashMap<>() : homeMapper.selectByIds(homeIds).stream()
+                .collect(Collectors.toMap(OmeHomeDO::getId, Function.identity()));
+        List<Long> ownerIds = ctx.homeMap.values().stream().map(OmeHomeDO::getOwnerUserId)
+                .filter(Objects::nonNull).distinct().toList();
+        ctx.userMap = ownerIds.isEmpty() ? new HashMap<>() : memberUserMapper.selectByIds(ownerIds).stream()
+                .collect(Collectors.toMap(MemberUserDO::getId, Function.identity()));
+        List<Long> ids = convertList(sessions, OmeFridgeSessionDO::getId);
+        Map<Long, Long> observationCounts = sessionCounts(observationMapper.selectMaps(new QueryWrapper<OmeObservationDO>()
+                .select("session_id AS sid", "COUNT(*) AS amount").in("session_id", ids).groupBy("session_id")));
+        Map<Long, Long> frameCounts = sessionCounts(mediaAssetMapper.selectMaps(new QueryWrapper<OmeMediaAssetDO>()
+                .select("session_id AS sid", "COUNT(*) AS amount").in("session_id", ids)
+                .eq("media_type", "vision_frame").eq("status", "uploaded").groupBy("session_id")));
         List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeFridgeSessionDO item : ctx.sessions) {
+        for (OmeFridgeSessionDO item : sessions) {
             OmeDeviceDO device = ctx.deviceMap.get(item.getDeviceId());
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", item.getSessionNo());
@@ -1475,21 +1451,23 @@ public class OmeAdminServiceImpl implements OmeAdminService {
             row.put("duration", durationText(item.getOpenedAt(), item.getClosedAt()));
             row.put("status", displaySessionStatus(item.getStatus()));
             row.put("media", displayMediaStatus(item.getMediaStatus()));
-            row.put("observations", ctx.observationCountBySession.getOrDefault(item.getId(), 0L));
-            List<Map<String, Object>> frames = new ArrayList<>();
-            List<OmeMediaAssetDO> frameAssets = ctx.visionFramesBySession.getOrDefault(item.getId(), List.of());
-            frameAssets.stream()
-                    .sorted(Comparator.comparing(frame -> frame.getFrameIndex() == null ? 0 : frame.getFrameIndex()))
-                    .forEach(frame -> {
-                        Map<String, Object> f = new LinkedHashMap<>();
-                        f.put("id", frame.getId());
-                        f.put("frameIndex", frame.getFrameIndex());
-                        f.put("candidateId", frame.getCandidateId());
-                        f.put("url", frame.getUrl());
-                        f.put("size", frame.getSize());
-                        frames.add(f);
-                    });
-            row.put("frames", frames);
+            row.put("observations", observationCounts.getOrDefault(item.getId(), 0L));
+            row.put("frameCount", frameCounts.getOrDefault(item.getId(), 0L));
+            if (detail) {
+                List<Map<String, Object>> frames = new ArrayList<>();
+                mediaAssetMapper.selectVisionFramesBySessionId(item.getId()).stream()
+                        .sorted(Comparator.comparing(frame -> frame.getFrameIndex() == null ? 0 : frame.getFrameIndex()))
+                        .forEach(frame -> {
+                            Map<String, Object> f = new LinkedHashMap<>();
+                            f.put("id", frame.getId());
+                            f.put("frameIndex", frame.getFrameIndex());
+                            f.put("candidateId", frame.getCandidateId());
+                            f.put("url", frame.getUrl());
+                            f.put("size", frame.getSize());
+                            frames.add(f);
+                        });
+                row.put("frames", frames);
+            }
             row.put("model", StrUtil.blankToDefault(item.getModelVersion(), "—"));
             row.put("fail", StrUtil.blankToDefault(item.getFailReason(), ""));
             list.add(row);
@@ -1498,11 +1476,10 @@ public class OmeAdminServiceImpl implements OmeAdminService {
     }
 
     private List<Map<String, Object>> buildShadows(Context ctx) {
-        Map<Long, OmeDeviceShadowDO> shadowMap = ctx.shadows.stream()
-                .collect(Collectors.toMap(OmeDeviceShadowDO::getDeviceId, Function.identity(), (a, b) -> a));
+        loadSessionRefs(ctx, convertList(ctx.shadows, OmeDeviceShadowDO::getLastSessionId));
         List<Map<String, Object>> list = new ArrayList<>();
         for (OmeDeviceDO device : ctx.devices) {
-            OmeDeviceShadowDO shadow = shadowMap.get(device.getId());
+            OmeDeviceShadowDO shadow = ctx.shadowMap.get(device.getId());
             OmeFridgeSessionDO lastSession = shadow == null || shadow.getLastSessionId() == null
                     ? null : ctx.sessionMap.get(shadow.getLastSessionId());
             Map<String, Object> row = new LinkedHashMap<>();
@@ -1530,146 +1507,111 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return list;
     }
 
-    private List<Map<String, Object>> buildInstallChecks(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeInstallCheckDO item : installCheckMapper.selectList()) {
-            OmeDeviceDO device = ctx.deviceMap.get(item.getDeviceId());
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", "IC-" + item.getId());
-            row.put("device", device == null ? "" : device.getSn());
-            row.put("user", device == null ? "未绑定" : ownerName(ctx, device.getHomeId()));
-            row.put("userId", device == null ? null : accountUserId(ctx, device));
-            row.put("camera", Boolean.TRUE.equals(item.getCameraOk()));
-            row.put("tof", Boolean.TRUE.equals(item.getTofOk()));
-            row.put("mic", Boolean.TRUE.equals(item.getMicOk()));
-            row.put("speaker", Boolean.TRUE.equals(item.getSpeakerOk()));
-            row.put("network", Boolean.TRUE.equals(item.getNetworkOk()));
-            row.put("result", OmeDeviceDisplayUtils.installResult(item.getResult(), item.getCameraOk()));
-            row.put("note", StrUtil.blankToDefault(item.getNote(), ""));
-            row.put("time", formatTime(item.getCreateTime()));
-            list.add(row);
+    @Override
+    public Map<String, Object> getInstallPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = installCheckMapper.adminPage(page, cleanFilters(query));
+        for (Map<String, Object> row : rows) {
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
+            row.put("time", row.remove("created"));
+            for (String field : List.of("camera", "tof", "mic", "speaker", "network")) {
+                Object value = row.get(field);
+                row.put(field, Boolean.TRUE.equals(value) || value instanceof Number number && number.intValue() != 0);
+            }
         }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildBeliefs(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeInventoryBeliefDO item : ctx.beliefs) {
-            OmeHomeDO home = ctx.homeMap.get(item.getHomeId());
-            OmeFridgeSessionDO session = item.getLastSeenSessionId() == null ? null : ctx.sessionMap.get(item.getLastSeenSessionId());
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", "BL-" + String.format("%02d", item.getId()));
-            row.put("home", home == null ? "" : home.getName());
-            row.put("user", ownerName(ctx, item.getHomeId()));
-            row.put("userId", ownerUserId(ctx, item.getHomeId()));
-            row.put("zone", displayZone(item.getZone()));
-            row.put("category", item.getCategory());
-            row.put("name", item.getName());
-            row.put("qty", qtyText(item));
-            row.put("conf", item.getConfidence());
-            row.put("added", formatTime(item.getAddedAt()));
-            row.put("expire", item.getExpireAt() == null ? "待确认" : item.getExpireAt().format(DAY_FMT));
-            row.put("lastSeen", formatTime(item.getLastSeenAt()));
-            row.put("session", session == null ? "—" : session.getSessionNo());
-            row.put("status", "pending_confirm".equals(item.getStatus()) ? "待确认" : "有效");
-            row.put("source", displayBeliefSource(item.getSource()));
-            list.add(row);
+    @Override
+    public Map<String, Object> getBeliefsPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = beliefMapper.adminPage(page, cleanFilters(query));
+        for (Map<String, Object> row : rows) {
+            row.put("id", "BL-" + String.format("%02d", row.get("sortId")));
+            row.put("home", row.remove("homeName"));
+            row.put("session", row.remove("sessionNo"));
+            row.put("qty", qtyText((BigDecimal) row.remove("qtyMin"), (BigDecimal) row.remove("qtyMax"),
+                    (String) row.remove("unit")));
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
         }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private List<Map<String, Object>> buildVoices(Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (OmeVoiceInteractionDO item : ctx.voices) {
-            OmeDeviceDO device = item.getDeviceId() == null ? null : ctx.deviceMap.get(item.getDeviceId());
-            OmeFridgeSessionDO session = item.getSessionId() == null ? null : ctx.sessionMap.get(item.getSessionId());
-            OmeHomeDO home = device != null && device.getHomeId() != null
-                    ? ctx.homeMap.get(device.getHomeId())
-                    : (session != null && session.getHomeId() != null ? ctx.homeMap.get(session.getHomeId())
-                    : homeOfUser(ctx, item.getUserId()));
-            Map<String, Object> row = new LinkedHashMap<>();
-            MemberUserDO speaker = item.getUserId() == null ? null : ctx.userMap.get(item.getUserId());
-            row.put("id", "VI-" + item.getId());
-            row.put("user", speaker != null ? displayName(speaker) : ownerName(ctx, home == null ? null : home.getId()));
-            row.put("userId", item.getUserId() != null ? item.getUserId() : (home == null ? null : home.getOwnerUserId()));
-            row.put("device", device == null ? "" : device.getSn());
-            row.put("session", session == null ? "—" : session.getSessionNo());
-            row.put("asr", item.getAsrText());
-            row.put("intent", displayVoiceIntent(item.getIntent()));
-            row.put("tools", joinTools(item.getToolsJson()));
-            row.put("reply", item.getResponseText());
-            row.put("latency", item.getLatencyMs());
-            row.put("confirm", Boolean.TRUE.equals(item.getConfirmed()) ? "已确认" : "待用户确认");
-            row.put("result", displayVoiceResult(item.getResult()));
-            row.put("time", formatTime(item.getCreateTime()));
-            list.add(row);
+    @Override
+    public Map<String, Object> getVoicesPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = voiceMapper.adminPage(page, cleanFilters(query));
+        for (Map<String, Object> row : rows) {
+            row.put("session", row.remove("sessionNo"));
+            row.put("time", row.remove("created"));
+            row.put("confirm", row.remove("confirmLabel"));
+            row.put("tools", joinTools((String) row.remove("toolsJson")));
+            row.remove("sortId");
+            row.put("user", row.remove("ownerName"));
         }
-        return list;
+        return Map.of("list", rows, "total", page.getTotal());
     }
 
-    private Map<String, Object> buildPipeline(Context ctx) {
-        List<OmePipelineJobDO> jobs = pipelineJobMapper.selectList();
-        List<OmePipelineDlqDO> dead = pipelineDlqMapper.selectList();
-        long queue = jobs.stream().filter(item -> "queued".equals(item.getStatus()) || "processing".equals(item.getStatus())).count();
-        long retry = jobs.stream().filter(item -> "retry".equals(item.getStatus())).count();
+    private Map<String, Object> buildPipeline() {
+        Map<String, Object> summary = pipelineJobMapper.summary();
+        Number average = (Number) summary.get("avgMs");
         Map<String, Object> pipeline = new LinkedHashMap<>();
         pipeline.put("model", "vision-1.8.2");
         pipeline.put("asr", "asr-2.1.0");
-        pipeline.put("queue", queue);
-        pipeline.put("avg", averageDurationText(jobs));
-        pipeline.put("retry", retry);
-        pipeline.put("dlq", dead.size());
-        pipeline.put("timeout", retry);
-        List<Map<String, Object>> stages = new ArrayList<>();
-        pipelineStageMapper.selectList().stream()
-                .sorted(Comparator.comparing(item -> item.getSort() == null ? 0 : item.getSort()))
-                .forEach(item -> {
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    row.put("name", item.getName());
-                    row.put("ok", item.getOkCount());
-                    row.put("fail", item.getFailCount());
-                    row.put("note", item.getNote());
-                    stages.add(row);
-                });
-        pipeline.put("stages", stages);
-        List<Map<String, Object>> jobRows = new ArrayList<>();
-        for (OmePipelineJobDO item : jobs) {
-            OmeFridgeSessionDO session = item.getSessionId() == null ? null : ctx.sessionMap.get(item.getSessionId());
-            Long homeId = session == null ? null : session.getHomeId();
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", item.getJobNo());
-            row.put("session", item.getSessionNo());
-            row.put("user", ownerName(ctx, homeId));
-            row.put("userId", ownerUserId(ctx, homeId));
-            row.put("stage", displayStage(item.getStage()));
-            row.put("status", displayJobStatus(item.getStatus()));
-            row.put("model", StrUtil.blankToDefault(item.getModelVersion(), "—"));
-            row.put("cost", displayDurationMs(item.getDurationMs()));
-            row.put("time", formatTime(item.getCreateTime()));
-            jobRows.add(row);
-        }
-        pipeline.put("jobs", jobRows);
-        List<Map<String, Object>> deadRows = new ArrayList<>();
-        for (OmePipelineDlqDO item : dead) {
-            OmeFridgeSessionDO session = item.getSessionId() == null ? null : ctx.sessionMap.get(item.getSessionId());
-            Long homeId = session == null ? null : session.getHomeId();
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", item.getDlqNo());
-            row.put("session", item.getSessionNo());
-            row.put("user", ownerName(ctx, homeId));
-            row.put("userId", ownerUserId(ctx, homeId));
-            row.put("reason", item.getReason());
-            row.put("retry", item.getRetryCount());
-            row.put("time", formatTime(item.getCreateTime()));
-            deadRows.add(row);
-        }
-        pipeline.put("dead", deadRows);
+        pipeline.put("queue", summary.get("queueSize"));
+        pipeline.put("avg", average == null ? "—" : String.format("%.1f 秒", average.doubleValue() / 1000.0));
+        pipeline.put("retry", summary.get("retries"));
+        pipeline.put("dlq", pipelineDlqMapper.selectCount());
+        pipeline.put("timeout", summary.get("retries"));
         return pipeline;
     }
 
-    private List<Map<String, Object>> buildStaff() {
-        return rbacService.getStaffList();
+    @Override
+    public Map<String, Object> getStagesPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<OmePipelineStageDO> page = adminPage(pageNo, pageSize);
+        pipelineStageMapper.selectPage(page, new LambdaQueryWrapper<OmePipelineStageDO>()
+                .orderByAsc(OmePipelineStageDO::getSort, OmePipelineStageDO::getId));
+        List<Map<String, Object>> stages = new ArrayList<>();
+        for (OmePipelineStageDO item : page.getRecords()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("name", item.getName());
+            row.put("ok", item.getOkCount());
+            row.put("fail", item.getFailCount());
+            row.put("note", item.getNote());
+            stages.add(row);
+        }
+        return Map.of("list", stages, "total", page.getTotal());
     }
+
+    @Override
+    public Map<String, Object> getPipelinePage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        List<Map<String, Object>> rows = pipelineJobMapper.jobsPage(page, cleanFilters(query));
+        for (Map<String, Object> row : rows) {
+            Number duration = (Number) row.remove("durationMs");
+            row.put("cost", displayDurationMs(duration == null ? null : duration.intValue()));
+        }
+        return pipelineRows(page, rows);
+    }
+
+    @Override
+    public Map<String, Object> getDeadPage(int pageNo, int pageSize, Map<String, String> query) {
+        Page<Map<String, Object>> page = adminPage(pageNo, pageSize);
+        return pipelineRows(page, pipelineJobMapper.deadPage(page, cleanFilters(query)));
+    }
+
+    private Map<String, Object> pipelineRows(Page<?> page, List<Map<String, Object>> rows) {
+        for (Map<String, Object> row : rows) {
+            row.remove("sortId");
+            row.put("session", row.remove("sessionNo"));
+            row.put("user", row.remove("ownerName"));
+            row.put("time", row.remove("created"));
+        }
+        return Map.of("list", rows, "total", page.getTotal());
+    }
+
 
     private void addLog(String action, String detail) {
         Long actorId = SecurityFrameworkUtils.getLoginUserId();
@@ -1751,14 +1693,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return home == null ? null : home.getOwnerUserId();
     }
 
-    /** 账号关联的家庭空间：优先取其作为户主或成员的家庭 */
-    private OmeHomeDO homeOfUser(Context ctx, Long userId) {
-        if (userId == null || ctx.homesByUser == null) {
-            return null;
-        }
-        List<OmeHomeDO> homes = ctx.homesByUser.get(userId);
-        return CollUtil.isEmpty(homes) ? null : homes.get(0);
-    }
 
     /** 设备所属账号：优先取绑定时记录的 user_id，兼容历史数据回退到户主 */
     private Long accountUserId(Context ctx, OmeDeviceDO device) {
@@ -1771,58 +1705,9 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return ownerUserId(ctx, device.getHomeId());
     }
 
-    /** 观测记录所属家庭：由会话派生，回退到设备 */
-    private Long observationHomeId(Context ctx, OmeObservationDO item) {
-        if (item.getSessionId() != null) {
-            OmeFridgeSessionDO session = ctx.sessionMap.get(item.getSessionId());
-            if (session != null && session.getHomeId() != null) {
-                return session.getHomeId();
-            }
-        }
-        OmeDeviceDO device = item.getDeviceId() == null ? null : ctx.deviceMap.get(item.getDeviceId());
-        return device == null ? null : device.getHomeId();
-    }
 
-    /** 待确认任务所属家庭：由会话、信念或设备派生 */
-    private Long clarificationHomeId(Context ctx, OmeClarificationDO item) {
-        if (item.getSessionId() != null) {
-            OmeFridgeSessionDO session = ctx.sessionMap.get(item.getSessionId());
-            if (session != null && session.getHomeId() != null) {
-                return session.getHomeId();
-            }
-        }
-        if (item.getBeliefId() != null) {
-            OmeInventoryBeliefDO belief = ctx.beliefMap.get(item.getBeliefId());
-            if (belief != null && belief.getHomeId() != null) {
-                return belief.getHomeId();
-            }
-        }
-        OmeDeviceDO device = item.getDeviceId() == null ? null : ctx.deviceMap.get(item.getDeviceId());
-        return device == null ? null : device.getHomeId();
-    }
 
-    private String displayUserPlan(OmeSubscriptionDO sub) {
-        if (sub == null) {
-            return "未订阅";
-        }
-        if ("renew".equals(sub.getStatus()) || (sub.getEndTime() != null && sub.getEndTime().isBefore(LocalDateTime.now().plusDays(7)))) {
-            return "待续费";
-        }
-        if ("cloud_year".equals(sub.getPlanCode())) {
-            return "已订阅";
-        }
-        return StrUtil.blankToDefault(sub.getPlanName(), "首年含云");
-    }
 
-    private String displaySubStatus(OmeSubscriptionDO item) {
-        if ("renew".equals(item.getStatus())) {
-            return "待续费";
-        }
-        if (item.getEndTime() != null && item.getEndTime().toLocalDate().isBefore(LocalDate.now().plusDays(7))) {
-            return "待续费";
-        }
-        return "有效";
-    }
 
     private String displayAlertType(String type) {
         if (type == null) {
@@ -1847,17 +1732,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         };
     }
 
-    private String displayAlertStatus(String status) {
-        if (status == null) {
-            return "待处理";
-        }
-        return switch (status) {
-            case "open" -> "待处理";
-            case "acked" -> "处理中";
-            case "closed" -> "已关闭";
-            default -> status;
-        };
-    }
 
     private String displaySessionStatus(String status) {
         if (status == null) {
@@ -1884,19 +1758,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return "冷藏前区";
     }
 
-    private OmeFridgeSessionDO latestSessionOf(Context ctx, Long deviceId) {
-        OmeFridgeSessionDO latest = null;
-        for (OmeFridgeSessionDO session : ctx.sessions) {
-            if (!deviceId.equals(session.getDeviceId())) {
-                continue;
-            }
-            if (latest == null || (session.getOpenedAt() != null
-                    && (latest.getOpenedAt() == null || session.getOpenedAt().isAfter(latest.getOpenedAt())))) {
-                latest = session;
-            }
-        }
-        return latest;
-    }
 
     private String displayMediaStatus(String mediaStatus) {
         if (mediaStatus == null) {
@@ -1911,28 +1772,7 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         };
     }
 
-    private String displayTicketStatus(String status) {
-        if (status == null) {
-            return "待处理";
-        }
-        return switch (status) {
-            case "open" -> "待处理";
-            case "processing" -> "处理中";
-            case "done" -> "已完成";
-            default -> status;
-        };
-    }
 
-    private String displayCorrectionStatus(String status) {
-        if (status == null) {
-            return "待审核";
-        }
-        return switch (status) {
-            case "pending" -> "待审核";
-            case "adopted" -> "已回流训练集";
-            default -> status;
-        };
-    }
 
     private String displayFirmwareStatus(String status) {
         if (status == null) {
@@ -1957,48 +1797,8 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         };
     }
 
-    private String displayOrderVerify(String status) {
-        if (status == null) {
-            return "";
-        }
-        return switch (status) {
-            case "unverified" -> "未核销";
-            case "pending_arrival" -> "待到货";
-            case "pending_ship" -> "待发货";
-            case "verified" -> "已核销";
-            default -> status;
-        };
-    }
 
-    private String displayCorrectionSource(String source) {
-        if (source == null) {
-            return "";
-        }
-        return switch (source) {
-            case "user" -> "用户点选确认";
-            case "app_rename" -> "App 改名";
-            case "voice" -> "语音短答";
-            case "ops" -> "运营修正";
-            default -> source;
-        };
-    }
 
-    private String displayVoiceIntent(String intent) {
-        if (intent == null) {
-            return "";
-        }
-        return switch (intent) {
-            case "clarify_confirm" -> "澄清确认";
-            case "dish_check", "dish_request" -> "点菜判断";
-            case "restock_confirm" -> "确认补货";
-            case "inventory_query", "query_inventory" -> "查询食材";
-            case "recommend_meal" -> "今日搭配";
-            case "device_control" -> "设备控制";
-            case "delete_record" -> "删除记录";
-            case "degraded" -> "配额降级";
-            default -> intent;
-        };
-    }
 
     private String displayPrivacyTarget(OmePrivacyAuditDO item) {
         String typeLabel = switch (StrUtil.blankToDefault(item.getTargetType(), "")) {
@@ -2015,55 +1815,8 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return StrUtil.isBlank(typeLabel) ? item.getTargetId() : typeLabel + " " + item.getTargetId();
     }
 
-    private String displayVoiceResult(String result) {
-        if (result == null) {
-            return "";
-        }
-        return switch (result) {
-            case "written_back" -> "已写回食材状态";
-            case "answered" -> "已答复";
-            case "awaiting_confirm" -> "等待口头确认";
-            case "list_updated" -> "清单已更新";
-            case "broadcast" -> "已播报";
-            case "quota_degraded" -> "配额降级";
-            case "command_sent" -> "指令已下发";
-            case "delete_denied" -> "未执行删除";
-            case "timeout_fallback" -> "超时兜底";
-            case "failed" -> "处理失败";
-            default -> result;
-        };
-    }
 
-    private String displayJobStatus(String status) {
-        if (status == null) {
-            return "";
-        }
-        return switch (status) {
-            case "queued" -> "排队中";
-            case "processing" -> "处理中";
-            case "done" -> "已完成";
-            case "retry" -> "失败待重试";
-            case "failed" -> "失败";
-            default -> status;
-        };
-    }
 
-    private String displayStage(String stage) {
-        if (stage == null) {
-            return "";
-        }
-        return switch (stage) {
-            case "wait_retry" -> "等待重试";
-            case "media_upload" -> "等待媒体上传";
-            case "format_check" -> "格式校验";
-            case "frame_extract" -> "抽帧";
-            case "detect" -> "目标检测";
-            case "classify" -> "分类与包装识别";
-            case "frame_fusion" -> "跨帧融合";
-            case "state_diff" -> "状态对比";
-            default -> stage;
-        };
-    }
 
     private String displayPrice(BigDecimal price, String billingCycle) {
         if (price == null) {
@@ -2079,28 +1832,6 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return number + " 元/年";
     }
 
-    private String displayAlertDetail(OmeAlertEventDO alert) {
-        try {
-            Map<String, Object> payload = JsonUtils.parseMap(alert.getPayloadJson());
-            if (payload != null) {
-                Object detail = payload.get("detail");
-                if (detail != null && StrUtil.isNotBlank(String.valueOf(detail))) {
-                    return String.valueOf(detail);
-                }
-                Object label = payload.get("label");
-                if (label != null && StrUtil.isNotBlank(String.valueOf(label))) {
-                    return displayAlertType(alert.getType()) + "：" + label;
-                }
-                Object name = payload.get("name");
-                if (name != null && StrUtil.isNotBlank(String.valueOf(name))) {
-                    return name + " 异常";
-                }
-            }
-        } catch (Exception ignored) {
-            // 载荷不是合法 JSON 时退回按类型展示
-        }
-        return StrUtil.blankToDefault(displayAlertType(alert.getType()), "—");
-    }
 
     private String joinOptions(String optionsJson) {
         if (StrUtil.isBlank(optionsJson)) {
@@ -2121,49 +1852,16 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return String.format("%.1f 秒", durationMs / 1000.0);
     }
 
-    private String averageDurationText(List<OmePipelineJobDO> jobs) {
-        java.util.OptionalDouble avg = jobs.stream()
-                .map(OmePipelineJobDO::getDurationMs)
-                .filter(item -> item != null && item > 0)
-                .mapToInt(Integer::intValue)
-                .average();
-        if (avg.isEmpty()) {
+
+
+
+    private String qtyText(BigDecimal minimum, BigDecimal maximum, String unitName) {
+        String unit = StrUtil.blankToDefault(unitName, "");
+        if (minimum == null && maximum == null) {
             return "—";
         }
-        return String.format("%.1f 秒", avg.getAsDouble() / 1000.0);
-    }
-
-    private String displayBeliefSource(String source) {
-        if (source == null) {
-            return "视觉识别";
-        }
-        return switch (source) {
-            case "voice" -> "语音确认";
-            case "user" -> "用户补录";
-            case "order_delivery" -> "到货核销";
-            default -> "视觉识别";
-        };
-    }
-
-    private String confidenceTier(int conf) {
-        int high = omeProperties.getConfidence().getHigh();
-        int mid = omeProperties.getConfidence().getMid();
-        if (conf >= high) {
-            return "高置信静默入库";
-        }
-        if (conf >= mid) {
-            return "中置信开口确认";
-        }
-        return "低置信待确认";
-    }
-
-    private String qtyText(OmeInventoryBeliefDO item) {
-        String unit = StrUtil.blankToDefault(item.getUnit(), "");
-        if (item.getQuantityMin() == null && item.getQuantityMax() == null) {
-            return "—";
-        }
-        String min = item.getQuantityMin() == null ? "?" : item.getQuantityMin().stripTrailingZeros().toPlainString();
-        String max = item.getQuantityMax() == null ? min : item.getQuantityMax().stripTrailingZeros().toPlainString();
+        String min = minimum == null ? "?" : minimum.stripTrailingZeros().toPlainString();
+        String max = maximum == null ? min : maximum.stripTrailingZeros().toPlainString();
         if (min.equals(max)) {
             return min + " " + unit;
         }
@@ -2207,46 +1905,17 @@ public class OmeAdminServiceImpl implements OmeAdminService {
         return Duration.between(openedAt, closedAt).getSeconds() + " 秒";
     }
 
-    private int nvl(Integer value) {
-        return value == null ? 0 : value;
-    }
-
-    private int nvl(Integer value, int fallback) {
-        return value == null ? fallback : value;
-    }
 
     private static class Context {
-        private List<OmeHomeDO> homes;
         private Map<Long, OmeHomeDO> homeMap;
-        private List<OmeHomeMemberDO> members;
         private List<OmeDeviceDO> devices;
         private Map<Long, OmeDeviceDO> deviceMap;
         private List<OmeDeviceShadowDO> shadows;
         private Map<Long, OmeDeviceShadowDO> shadowMap;
-        private List<OmeDeviceSettingDO> deviceSettings;
         private Map<Long, OmeDeviceSettingDO> deviceSettingMap;
-        private List<OmeFridgeSessionDO> sessions;
-        private Map<Long, OmeFridgeSessionDO> sessionMap;
-        private List<OmeObservationDO> observations;
-        private Map<Long, Long> observationCountBySession;
-        /** sessionId -> vision_frame media assets (admin session-detail gallery). */
-        private Map<Long, List<OmeMediaAssetDO>> visionFramesBySession;
-        private List<OmeInventoryBeliefDO> beliefs;
-        private Map<Long, OmeInventoryBeliefDO> beliefMap;
-        private List<OmeFridgeModelDO> fridgeModels;
+        private final Map<Long, OmeFridgeSessionDO> latestByDevice = new LinkedHashMap<>();
+        private final Map<Long, OmeFridgeSessionDO> sessionMap = new HashMap<>();
         private Map<Long, OmeFridgeModelDO> fridgeModelMap;
-        private Map<Long, List<OmeOrderItemDO>> orderItemMap;
-        private List<MemberUserDO> users;
         private Map<Long, MemberUserDO> userMap;
-        private List<OmeSubscriptionDO> subscriptions;
-        /** 订阅编号 -> 订阅项目 */
-        private Map<Long, List<OmeSubscriptionItemDO>> subscriptionItemMap;
-        private List<OmeAlertEventDO> alerts;
-        private List<OmeCorrectionDO> corrections;
-        private List<OmeOrderDO> orders;
-        private List<OmeTicketDO> tickets;
-        private List<OmeVoiceInteractionDO> voices;
-        /** 账号 -> 关联家庭列表（户主或有效成员） */
-        private Map<Long, List<OmeHomeDO>> homesByUser;
     }
 }

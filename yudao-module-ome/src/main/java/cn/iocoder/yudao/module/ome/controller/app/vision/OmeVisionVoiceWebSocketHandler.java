@@ -1,7 +1,7 @@
 package cn.iocoder.yudao.module.ome.controller.app.vision;
 
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
-import cn.iocoder.yudao.module.ome.framework.config.OmeProperties;
+import cn.iocoder.yudao.module.ome.service.device.OmeDeviceAuthService;
 import cn.iocoder.yudao.module.ome.service.vision.OmeVisionVoiceService;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -18,6 +18,9 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Device voice session WebSocket.
@@ -38,23 +41,23 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
 
     private static final String ATTR = "omeVisionVoice";
     private final OmeVisionVoiceService voiceService;
-    private final OmeProperties omeProperties;
+    private final OmeDeviceAuthService deviceAuthService;
     private final Gson gson = new Gson();
+    /**
+     * 每个连接一个单线程执行器：observe / audio_end / text_answer 会等待模型回复数十秒，
+     * 放到独立线程按序执行，避免阻塞同一会话上的 end（关门）、abort、audio、ping 等控制消息。
+     */
+    private final Map<String, ExecutorService> workers = new ConcurrentHashMap<>();
 
-    public OmeVisionVoiceWebSocketHandler(OmeVisionVoiceService voiceService, OmeProperties omeProperties) {
+    public OmeVisionVoiceWebSocketHandler(OmeVisionVoiceService voiceService,
+                                          OmeDeviceAuthService deviceAuthService) {
         this.voiceService = voiceService;
-        this.omeProperties = omeProperties;
+        this.deviceAuthService = deviceAuthService;
     }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         Map<String, String> qp = UriComponentsBuilder.fromUri(session.getUri()).build().getQueryParams().toSingleValueMap();
-        String secret = session.getHandshakeHeaders().getFirst("X-Ome-Device-Secret");
-        if (secret == null || secret.isBlank()) secret = qp.get("secret");
-        if (secret == null || !secret.equals(omeProperties.getDevice().getIngestSecret())) {
-            reject(session, "unauthorized");
-            return;
-        }
         String tenant = session.getHandshakeHeaders().getFirst("tenant-id");
         if (tenant == null || tenant.isBlank()) tenant = qp.get("tenant-id");
         if (tenant == null || tenant.isBlank()) {
@@ -67,10 +70,27 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
             reject(session, "sessionNo required");
             return;
         }
+        String secret = session.getHandshakeHeaders().getFirst("X-Ome-Device-Secret");
+        if (secret == null || secret.isBlank()) {
+            reject(session, "X-Ome-Device-Secret header required");
+            return;
+        }
         try {
             TenantContextHolder.setTenantId(Long.valueOf(tenant));
+            // 设备独立密钥校验需要查询 ome_device，必须在租户上下文内执行
+            try {
+                deviceAuthService.checkDeviceSecretBySn(deviceSn, secret);
+            } catch (Exception authEx) {
+                reject(session, "unauthorized");
+                return;
+            }
             OmeVisionVoiceService.LiveVoice live = voiceService.open(deviceSn, sessionNo, session);
             session.getAttributes().put(ATTR, live);
+            workers.put(session.getId(), Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "ome-voice-ws-" + session.getId());
+                thread.setDaemon(true);
+                return thread;
+            }));
         } catch (Exception ex) {
             log.warn("[vision.ws] open failed: {}", ex.getMessage());
             reject(session, ex.getMessage() == null ? "open failed" : ex.getMessage());
@@ -86,6 +106,7 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
             reject(session, "no live session");
             return;
         }
+        live.touch();
         JsonObject msg;
         try {
             msg = JsonParser.parseString(message.getPayload()).getAsJsonObject();
@@ -105,10 +126,13 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
                     voiceService.hello(live, msg);
                     break;
                 case "observe": {
+                    String actionHint = msg.has("actionHint") && !msg.get("actionHint").isJsonNull()
+                            ? msg.get("actionHint").getAsString() : null;
                     if (msg.has("video") && !msg.get("video").isJsonNull()
                             && !msg.get("video").getAsString().isBlank()) {
-                        voiceService.observeVideo(live, msg.get("video").getAsString(),
-                                msg.has("actionHint") ? msg.get("actionHint").getAsString() : null);
+                        String video = msg.get("video").getAsString();
+                        submitTask(session, live, "observeVideo",
+                                () -> voiceService.observeVideo(live, video, actionHint));
                         break;
                     }
                     List<String> frames = readFrames(msg);
@@ -116,20 +140,27 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
                         sendError(session, "observe needs exactly 5 frames");
                         return;
                     }
-                    voiceService.observe(live, frames, msg.has("actionHint") ? msg.get("actionHint").getAsString() : null);
+                    submitTask(session, live, "observe",
+                            () -> voiceService.observe(live, frames, actionHint));
                     break;
                 }
                 case "audio":
                     if (msg.has("data")) voiceService.audio(live, msg.get("data").getAsString());
                     break;
                 case "audio_end":
-                    voiceService.audioEnd(live);
+                    submitTask(session, live, "audioEnd", () -> voiceService.audioEnd(live));
                     break;
                 case "text_answer":
-                case "answer":
-                    if (msg.has("text")) voiceService.textAnswer(live, msg.get("text").getAsString());
-                    else if (msg.has("answer")) voiceService.textAnswer(live, msg.get("answer").getAsString());
+                case "answer": {
+                    String text = msg.has("text") && !msg.get("text").isJsonNull()
+                            ? msg.get("text").getAsString()
+                            : (msg.has("answer") && !msg.get("answer").isJsonNull()
+                                    ? msg.get("answer").getAsString() : null);
+                    if (text != null) {
+                        submitTask(session, live, "textAnswer", () -> voiceService.textAnswer(live, text));
+                    }
                     break;
+                }
                 case "end":
                     String reason = msg.has("reason") ? msg.get("reason").getAsString() : "door_closed";
                     voiceService.end(live, reason);
@@ -161,6 +192,7 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
         OmeVisionVoiceService.LiveVoice live =
                 (OmeVisionVoiceService.LiveVoice) session.getAttributes().get(ATTR);
         if (live == null) return;
+        live.touch();
         try {
             TenantContextHolder.setTenantId(live.session.getTenantId());
             if (!live.helloDone) {
@@ -180,14 +212,45 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        shutdownWorker(session.getId());
         OmeVisionVoiceService.LiveVoice live = (OmeVisionVoiceService.LiveVoice) session.getAttributes().get(ATTR);
         voiceService.onSocketClosed(live);
     }
 
     @Override
     public void handleTransportError(WebSocketSession session, Throwable exception) {
+        shutdownWorker(session.getId());
         OmeVisionVoiceService.LiveVoice live = (OmeVisionVoiceService.LiveVoice) session.getAttributes().get(ATTR);
         voiceService.onSocketClosed(live);
+    }
+
+    private void shutdownWorker(String sessionId) {
+        ExecutorService worker = workers.remove(sessionId);
+        if (worker != null) {
+            worker.shutdownNow();
+        }
+    }
+
+    private void submitTask(WebSocketSession session, OmeVisionVoiceService.LiveVoice live,
+                            String type, Runnable action) {
+        ExecutorService worker = workers.get(session.getId());
+        if (worker == null || worker.isShutdown()) return;
+        try {
+            worker.execute(() -> {
+                try {
+                    TenantContextHolder.setTenantId(live.session.getTenantId());
+                    action.run();
+                } catch (Exception ex) {
+                    log.warn("[vision.ws] async {} failed", type, ex);
+                    sendError(session, type + " failed: "
+                            + (ex.getMessage() == null ? "unknown" : ex.getMessage()));
+                } finally {
+                    TenantContextHolder.clear();
+                }
+            });
+        } catch (Exception ex) {
+            log.warn("[vision.ws] submit {} failed", type, ex);
+        }
     }
 
     private List<String> readFrames(JsonObject msg) {
@@ -212,7 +275,9 @@ public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
 
     private void sendJson(WebSocketSession session, String json) {
         try {
-            if (session.isOpen()) session.sendMessage(new TextMessage(json));
+            synchronized (session) {
+                if (session.isOpen()) session.sendMessage(new TextMessage(json));
+            }
         } catch (Exception ignored) {}
     }
 }

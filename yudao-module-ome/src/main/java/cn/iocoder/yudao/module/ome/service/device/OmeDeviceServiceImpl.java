@@ -120,6 +120,9 @@ public class OmeDeviceServiceImpl implements OmeDeviceService {
                     .set(OmeDeviceDO::getHomeDisplay, true)
                     .set(OmeDeviceDO::getBoundAt, now)
                     .set(OmeDeviceDO::getUnbindAt, null)
+                    // 重新绑定视为所有权变更：旧独立密钥立即失效，需通过重置接口签发新密钥
+                    .set(OmeDeviceDO::getDeviceSecretHash, null)
+                    .set(OmeDeviceDO::getDeviceSecretUpdatedAt, null)
                     .set(OmeDeviceDO::getStatus, "bound"));
             deviceId = snDevice.getId();
         } else {

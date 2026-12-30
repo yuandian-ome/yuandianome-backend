@@ -12,6 +12,56 @@ public interface OmeAdminService {
 
     Map<String, Object> getSnapshot();
 
+    Map<String, Object> getFirmwareVersions();
+
+    Map<String, Object> getEventPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getOtaPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getStagesPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getDevicesPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getShadowsPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getUsersPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getFamiliesPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getSubscriptionsPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getQuotasPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getTicketsPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getAlertsPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getOrdersPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getCorrectionsPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getBeliefsPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getVoicesPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getPendingPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getInstallPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getPrivacyPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getLogsPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getPipelinePage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getDeadPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getSessionPage(int pageNo, int pageSize, Map<String, String> query);
+
+    Map<String, Object> getFramePage(int pageNo, int pageSize, String keyword);
+
+    Map<String, Object> getSessionDetail(String sessionNo);
+
     Map<String, Object> getDashboard();
 
     Map<String, Object> getSettings();

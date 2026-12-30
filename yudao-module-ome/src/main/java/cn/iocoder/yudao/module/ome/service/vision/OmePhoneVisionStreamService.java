@@ -7,9 +7,13 @@ import cn.iocoder.yudao.module.ome.enums.OmeEventTopicConstants;
 import cn.iocoder.yudao.module.ome.service.event.OmeDomainEventPublisher;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
@@ -17,8 +21,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -30,7 +42,14 @@ import java.util.concurrent.atomic.AtomicReference;
 @Slf4j
 public class OmePhoneVisionStreamService {
 
-    private static final int MAX_FRAME_BASE64_LENGTH = 12 * 1024 * 1024;
+    private static final int MAX_FRAME_BASE64_LENGTH = 2 * 1024 * 1024;
+    private static final Semaphore SESSION_SLOTS = new Semaphore(32);
+    private static final ExecutorService FRAME_EXECUTOR = new ThreadPoolExecutor(
+            4, 4, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(64), runnable -> {
+                Thread thread = new Thread(runnable, "phone-vision-frame");
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.AbortPolicy());
 
     @Resource
     private OmeVisionRecognitionService recognitionService;
@@ -39,8 +58,56 @@ public class OmePhoneVisionStreamService {
     @Resource
     private OmeDomainEventPublisher eventPublisher;
 
+    /** 连接空闲超过该时间且无任何入站消息（帧/ping）时回收；<=0 关闭回收。 */
+    @Value("${ome.vision.phone-ws-idle-timeout-ms:240000}")
+    private long wsIdleTimeoutMs;
+    private final Set<LiveStream> activeStreams = ConcurrentHashMap.newKeySet();
+    private ScheduledExecutorService idleReaper;
+
+    @PostConstruct
+    public void startIdleReaper() {
+        idleReaper = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "ome-phone-ws-reaper");
+            thread.setDaemon(true);
+            return thread;
+        });
+        idleReaper.scheduleWithFixedDelay(this::reapIdleStreams, 30, 30, TimeUnit.SECONDS);
+    }
+
+    @PreDestroy
+    public void stopIdleReaper() {
+        if (idleReaper != null) {
+            idleReaper.shutdownNow();
+        }
+    }
+
+    private void reapIdleStreams() {
+        if (wsIdleTimeoutMs <= 0) return;
+        try {
+            long now = System.currentTimeMillis();
+            for (LiveStream stream : activeStreams) {
+                long idle = now - stream.lastActivityAt;
+                if (idle <= wsIdleTimeoutMs) continue;
+                if (stream.lastActivityAt > now - wsIdleTimeoutMs) continue;
+                log.info("[phoneVision.ws] closing idle socket user={} idle={}ms", stream.userId, idle);
+                try {
+                    stream.ws.close(CloseStatus.NORMAL.withReason("idle_timeout"));
+                } catch (Exception ignored) {
+                }
+                stream.close();
+            }
+        } catch (Exception ex) {
+            log.warn("[phoneVision.ws] idle reaper failed", ex);
+        }
+    }
+
     public LiveStream open(Long tenantId, Long userId, Long homeId, WebSocketSession ws) {
-        return new LiveStream(tenantId, userId, homeId, ws);
+        if (!SESSION_SLOTS.tryAcquire()) {
+            throw new IllegalStateException("too many active phone vision sessions");
+        }
+        LiveStream stream = new LiveStream(tenantId, userId, homeId, ws);
+        activeStreams.add(stream);
+        return stream;
     }
 
     public class LiveStream implements AutoCloseable {
@@ -50,7 +117,6 @@ public class OmePhoneVisionStreamService {
         private final Long homeId;
         private final WebSocketSession ws;
         private final long startedAt = System.currentTimeMillis();
-        private final ExecutorService executor;
         private final AtomicReference<String> pendingFrame = new AtomicReference<>();
         private final AtomicBoolean workerRunning = new AtomicBoolean(false);
         private final AtomicBoolean finished = new AtomicBoolean(false);
@@ -63,17 +129,18 @@ public class OmePhoneVisionStreamService {
         private volatile boolean persistedHasFood = false;
         private volatile String lastResultKey = "";
         private volatile String lastError = "";
+        /** 最近一次收到客户端消息（帧/ping）的时间 */
+        public volatile long lastActivityAt = System.currentTimeMillis();
 
         private LiveStream(Long tenantId, Long userId, Long homeId, WebSocketSession ws) {
             this.tenantId = tenantId;
             this.userId = userId;
             this.homeId = homeId;
             this.ws = ws;
-            this.executor = Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "phone-vision-" + userId);
-                t.setDaemon(true);
-                return t;
-            });
+        }
+
+        public void touch() {
+            this.lastActivityAt = System.currentTimeMillis();
         }
 
         public Long getTenantId() {
@@ -100,11 +167,15 @@ public class OmePhoneVisionStreamService {
             if (closed.get() || finished.get()) return;
             if (!workerRunning.compareAndSet(false, true)) return;
             try {
-                executor.execute(this::runWorker);
+                FRAME_EXECUTOR.execute(this::runWorker);
             } catch (Exception ex) {
                 workerRunning.set(false);
                 if (!closed.get()) {
-                    log.debug("[phoneVision.stream] schedule failed", ex);
+                    if (ex instanceof RejectedExecutionException) {
+                        sendErrorOnce("当前识别人数较多，请稍后重试");
+                    } else {
+                        log.debug("[phoneVision.stream] schedule failed", ex);
+                    }
                 }
             }
         }
@@ -290,11 +361,9 @@ public class OmePhoneVisionStreamService {
         public void close() {
             if (!closed.compareAndSet(false, true)) return;
             finished.set(true);
+            activeStreams.remove(this);
             pendingFrame.set(null);
-            try {
-                executor.shutdownNow();
-            } catch (Exception ignored) {
-            }
+            SESSION_SLOTS.release();
             OmeVisionRecognitionService.PhoneLiveSession session = qwen;
             qwen = null;
             if (session != null) {

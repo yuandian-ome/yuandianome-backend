@@ -1,0 +1,2 @@
+# 确保 Linux 部署脚本始终以 LF 换行提交/检出
+*.sh text eol=lf

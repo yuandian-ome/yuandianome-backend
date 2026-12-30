@@ -12,6 +12,7 @@ import cn.iocoder.yudao.module.ome.dal.mysql.fridge.OmeFridgeModelMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.media.OmeMediaAssetMapper;
 import cn.iocoder.yudao.module.ome.dal.mysql.session.OmeFridgeSessionMapper;
 import cn.iocoder.yudao.module.ome.service.inventory.OmeInventoryBeliefService;
+import cn.iocoder.yudao.module.ome.service.media.OmeMediaPlayTokenService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
@@ -41,13 +42,16 @@ public class AppOmeInventoryController {
     private OmeMediaAssetMapper mediaAssetMapper;
     @Resource
     private OmeFridgeSessionMapper fridgeSessionMapper;
+    @Resource
+    private OmeMediaPlayTokenService playTokenService;
 
     @GetMapping("/inventory")
     @Operation(summary = "信念状态与临期/待确认列表")
     public CommonResult<List<OmeInventoryBeliefDO>> getInventory(@RequestParam(value = "homeId", required = false) Long homeId,
                                                                 @RequestParam(value = "filter", required = false) String filter) {
-        List<OmeInventoryBeliefDO> list = inventoryBeliefService.getInventory(getLoginUserId(), homeId, filter);
-        fillImageUrls(list);
+        Long userId = getLoginUserId();
+        List<OmeInventoryBeliefDO> list = inventoryBeliefService.getInventory(userId, homeId, filter);
+        fillImageUrls(list, userId);
         return success(list);
     }
 
@@ -56,7 +60,7 @@ public class AppOmeInventoryController {
      * 优先使用该食材最后观测会话的 keyframe；若没有，则回退到所属家庭最近一次上传的 keyframe，
      * 保证每个食材的详情页都能展示真实食材图片。
      */
-    private void fillImageUrls(List<OmeInventoryBeliefDO> list) {
+    private void fillImageUrls(List<OmeInventoryBeliefDO> list, Long userId) {
         if (list == null || list.isEmpty()) {
             return;
         }
@@ -74,14 +78,20 @@ public class AppOmeInventoryController {
                     homeFallbackFrame.put(item.getHomeId(), frameId);
                 }
                 if (frameId > 0) {
-                    item.setImageUrl(backendBase + "/app-api/ome/media/keyframe/" + frameId);
+                    item.setImageUrl(frameImageUrl(backendBase, frameId, userId));
                 }
                 continue;
             }
             if (keyframe != null) {
-                item.setImageUrl(backendBase + "/app-api/ome/media/keyframe/" + keyframe.getId());
+                item.setImageUrl(frameImageUrl(backendBase, keyframe.getId(), userId));
             }
         }
+    }
+
+    private String frameImageUrl(String backendBase, Long frameId, Long userId) {
+        String token = playTokenService.sign(OmeMediaPlayTokenService.KIND_KEYFRAME,
+                String.valueOf(frameId), userId);
+        return backendBase + "/app-api/ome/media/keyframe/" + frameId + "?playToken=" + token;
     }
 
     @PostMapping("/inventory/items")

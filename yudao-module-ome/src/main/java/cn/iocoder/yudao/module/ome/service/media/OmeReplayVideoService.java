@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -23,6 +24,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -31,6 +33,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -47,6 +50,8 @@ public class OmeReplayVideoService {
     private static final Pattern SESSION_NAME_PATTERN = Pattern.compile("^yuandianome_(.+?)(?:\\.[A-Za-z0-9]+)?$");
     private static final DateTimeFormatter DISPLAY_FMT = DateTimeFormatter.ofPattern("M月d日 HH:mm");
     private static final String DEFAULT_REPLAY_BASE_URL = "http://127.0.0.1:3000";
+    private static final long VIDEO_LIST_CACHE_TTL_MS = 5_000L;
+    private static final int VIDEO_FETCH_PAGE_SIZE = 100;
 
     @Resource
     private OmeProperties omeProperties;
@@ -56,11 +61,27 @@ public class OmeReplayVideoService {
     private OmeHomeService homeService;
     @Resource
     private OmeFridgeSessionMapper sessionMapper;
+    /** 按页缓存回看服务列表，避免翻页/多用户同时请求时反复穿透到 Node 服务 */
+    private final ConcurrentHashMap<String, VideoPageCache> videoPageCache = new ConcurrentHashMap<>();
+
+    private static final class VideoPageCache {
+        private final long expiresAt;
+        private final List<Map<String, Object>> videos;
+
+        private VideoPageCache(long expiresAt, List<Map<String, Object>> videos) {
+            this.expiresAt = expiresAt;
+            this.videos = videos;
+        }
+    }
 
     /**
      * 当前用户可见的开门录像列表（按开门时间倒序）。playUrl 由 Controller 统一填充。
      */
     public List<AppOmeMediaReplayRespVO> listForUser(Long userId, Long homeId) {
+        return listForUser(userId, homeId, 0, Integer.MAX_VALUE);
+    }
+
+    public List<AppOmeMediaReplayRespVO> listForUser(Long userId, Long homeId, int offset, int limit) {
         List<OmeDeviceDO> devices = resolveDevices(userId, homeId);
         if (devices.isEmpty()) {
             return Collections.emptyList();
@@ -75,7 +96,17 @@ public class OmeReplayVideoService {
             return Collections.emptyList();
         }
 
-        List<Map<String, Object>> videos = fetchVideos();
+        List<Map<String, Object>> videos = new ArrayList<>();
+        int cursor = Math.max(0, offset);
+        int remaining = Math.max(1, Math.min(limit, 10000));
+        while (remaining > 0) {
+            int batch = Math.min(100, remaining);
+            List<Map<String, Object>> page = fetchVideos(cursor, batch);
+            videos.addAll(page);
+            if (page.size() < batch) break;
+            cursor += page.size();
+            remaining -= page.size();
+        }
         if (videos.isEmpty()) {
             return Collections.emptyList();
         }
@@ -152,7 +183,54 @@ public class OmeReplayVideoService {
         return devices.stream().filter(device -> homeId.equals(device.getHomeId())).toList();
     }
 
-    private AppOmeMediaReplayRespVO toReplayVO(Map<String, Object> video, OmeFridgeSessionDO session) {
+    /**
+     * 按开门会话号批量获取回看服务中的视频元数据，key 为 sessionNo。
+     */
+    public Map<String, Map<String, Object>> fetchVideosBySessionNos(Collection<String> sessionNos) {
+        Map<String, Map<String, Object>> result = new HashMap<>();
+        if (sessionNos == null || sessionNos.isEmpty()) {
+            return result;
+        }
+        List<String> valid = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String sessionNo : sessionNos) {
+            if (StrUtil.isBlank(sessionNo) || !SESSION_ID_PATTERN.matcher(sessionNo).matches()) {
+                continue;
+            }
+            if (seen.add(sessionNo)) {
+                valid.add(sessionNo);
+            }
+        }
+        for (int start = 0; start < valid.size(); start += 100) {
+            List<String> chunk = valid.subList(start, Math.min(start + 100, valid.size()));
+            try {
+                String joined = URLEncoder.encode(String.join(",", chunk), StandardCharsets.UTF_8);
+                String body = httpGet(getReplayBaseUrl() + "/api/videos/by-sessions?sessionIds=" + joined);
+                if (StrUtil.isBlank(body)) {
+                    continue;
+                }
+                Map<String, Object> root = JsonUtils.parseMap(body);
+                if (root == null || !(root.get("data") instanceof List<?> list)) {
+                    continue;
+                }
+                for (Object item : list) {
+                    if (!(item instanceof Map<?, ?> map)) {
+                        continue;
+                    }
+                    Map<String, Object> video = toStringKeyMap(map);
+                    String sessionNo = resolveSessionNo(video);
+                    if (StrUtil.isNotBlank(sessionNo)) {
+                        result.putIfAbsent(sessionNo, video);
+                    }
+                }
+            } catch (Exception ex) {
+                log.warn("[replay] 批量查询回看视频失败 err={}", ex.getMessage());
+            }
+        }
+        return result;
+    }
+
+    public AppOmeMediaReplayRespVO toReplayVO(Map<String, Object> video, OmeFridgeSessionDO session) {
         LocalDateTime createdAt = parseDateTime(video.get("createdAt"));
         LocalDateTime openedAt = session.getOpenedAt();
         AppOmeMediaReplayRespVO vo = new AppOmeMediaReplayRespVO();
@@ -177,17 +255,21 @@ public class OmeReplayVideoService {
         return vo;
     }
 
-    private List<Map<String, Object>> fetchVideos() {
-        String body = httpGet(getReplayBaseUrl() + "/api/videos");
+    private List<Map<String, Object>> fetchVideos(int offset, int limit) {
+        int safeOffset = Math.max(0, offset);
+        int safeLimit = Math.min(200, Math.max(1, limit));
+        String cacheKey = safeOffset + ":" + safeLimit;
+        long now = System.currentTimeMillis();
+        VideoPageCache cached = videoPageCache.get(cacheKey);
+        if (cached != null && cached.expiresAt > now) {
+            return cached.videos;
+        }
+        String body = httpGet(getReplayBaseUrl() + "/api/videos?offset=" + safeOffset + "&limit=" + safeLimit);
         if (StrUtil.isBlank(body)) {
             return Collections.emptyList();
         }
         Map<String, Object> root = JsonUtils.parseMap(body);
-        if (root == null) {
-            return Collections.emptyList();
-        }
-        Object data = root.get("data");
-        if (!(data instanceof List<?> list)) {
+        if (root == null || !(root.get("data") instanceof List<?> list)) {
             return Collections.emptyList();
         }
         List<Map<String, Object>> result = new ArrayList<>();
@@ -196,7 +278,12 @@ public class OmeReplayVideoService {
                 result.add(toStringKeyMap(map));
             }
         }
-        return result;
+        List<Map<String, Object>> cachedPage = Collections.unmodifiableList(result);
+        if (videoPageCache.size() > 512) {
+            videoPageCache.entrySet().removeIf(entry -> entry.getValue().expiresAt <= now);
+        }
+        videoPageCache.put(cacheKey, new VideoPageCache(now + VIDEO_LIST_CACHE_TTL_MS, cachedPage));
+        return cachedPage;
     }
 
     private Map<String, Object> fetchVideo(String videoId) {
@@ -246,6 +333,9 @@ public class OmeReplayVideoService {
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(5000);
             conn.setRequestMethod("GET");
+            if (StrUtil.isNotBlank(omeProperties.getMedia().getReplayServiceSecret())) {
+                conn.setRequestProperty("X-Ome-Replay-Secret", omeProperties.getMedia().getReplayServiceSecret());
+            }
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300) {
                 return null;

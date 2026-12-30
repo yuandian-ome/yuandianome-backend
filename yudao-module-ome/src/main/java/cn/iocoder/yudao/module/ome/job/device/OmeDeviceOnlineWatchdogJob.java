@@ -14,7 +14,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * 心跳超时兜底：设备配网成功会先乐观在线，之后每 30 秒心跳续期；
@@ -75,8 +77,16 @@ public class OmeDeviceOnlineWatchdogJob {
         // 是否超时统一由 shadowService.isOnline 判定，这里只负责把 DB 标记刷成离线
         int timeoutSeconds = shadowService.heartbeatTimeoutSeconds();
         List<OmeDeviceShadowDO> onlineShadows = shadowService.listOnlineShadows();
+        List<Long> deviceIds = onlineShadows.stream()
+                .map(OmeDeviceShadowDO::getDeviceId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<Long, OmeDeviceDO> devicesById = deviceIds.isEmpty() ? Map.of()
+                : deviceMapper.selectBatchIds(deviceIds).stream()
+                        .collect(Collectors.toMap(OmeDeviceDO::getId, device -> device, (a, b) -> a));
         for (OmeDeviceShadowDO shadow : onlineShadows) {
-            OmeDeviceDO device = deviceMapper.selectById(shadow.getDeviceId());
+            OmeDeviceDO device = devicesById.get(shadow.getDeviceId());
             if (shadowService.isOnline(device, shadow)) {
                 continue;
             }

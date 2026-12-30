@@ -405,6 +405,9 @@ yudao:
     ignore-urls:
       - /jmreport/* # 积木报表，无法携带租户编号
       - /ome-admin/** # 运营后台静态页
+      - /app-api/ome/media/stream/* # 小程序 video 标签无法携带 tenant-id 请求头，由 playToken/登录态校验
+      - /app-api/ome/media/replay/*/stream # 同上：开门录像播放代理
+      - /app-api/ome/media/keyframe/* # 同上：小程序 image 标签加载抓拍图
       - / # 根路径跳转到运营后台首页
     ignore-visit-urls:
       - /admin-api/system/user/profile/**
@@ -452,15 +455,19 @@ ome:
   debug:
     # 调试模拟设备保活：微信开发者工具添加的 Ome-DEV- 前缀设备没有真实硬件心跳，
     # 线上/本地均需由 Watchdog 定时续期，否则 120 秒后会被心跳超时巡检置为离线且无法恢复在线。
-    # 仅命中模拟设备前缀，不影响真实硬件；可用 OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED=false 关闭。
+    # 模拟设备保活默认关闭。仅在明确需要的本地调试环境设置 OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED=true。
     mock-device-online:
-      enabled: ${OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED:true}
+      enabled: ${OME_DEBUG_MOCK_DEVICE_ONLINE_ENABLED:false}
       sn-prefix: ${OME_DEBUG_MOCK_DEVICE_SN_PREFIX:Ome-DEV-}
   device:
     ingest-secret: ${OME_DEVICE_INGEST_SECRET:}
+    allow-shared-secret-fallback: ${OME_DEVICE_ALLOW_SHARED_SECRET_FALLBACK:true}
   media:
     presign-expire-seconds: 600
     raw-prefix: raw
+    replay-base-url: ${OME_REPLAY_BASE_URL:http://127.0.0.1:3000}
+    replay-service-secret: ${OME_REPLAY_SERVICE_SECRET:}
+    play-token-secret: ${OME_MEDIA_PLAY_TOKEN_SECRET:}
   confidence:
     high: 90
     mid: 60
@@ -477,5 +484,11 @@ ome:
     client-id: yuandianome-server
   voice:
     websocket-path: /ome/voice/ws
+  vision:
+    qwen-url: ${OME_VISION_QWEN_URL:wss://dashscope.aliyuncs.com/api-ws/v1/realtime}
+    ffmpeg: ${OME_VISION_FFMPEG:ffmpeg}
+    # WebSocket 无入站消息超过该时间后回收僵尸连接（<=0 关闭）；硬件/小程序按 15-20 秒发送 ping
+    ws-idle-timeout-ms: ${OME_VISION_WS_IDLE_TIMEOUT_MS:240000}
+    phone-ws-idle-timeout-ms: ${OME_VISION_PHONE_WS_IDLE_TIMEOUT_MS:240000}
 
 debug: false

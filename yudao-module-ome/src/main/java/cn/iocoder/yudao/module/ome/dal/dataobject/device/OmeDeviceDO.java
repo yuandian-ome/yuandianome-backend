@@ -4,6 +4,7 @@ import cn.iocoder.yudao.framework.tenant.core.db.TenantBaseDO;
 import com.baomidou.mybatisplus.annotation.KeySequence;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.*;
 
 @TableName("ome_device")
@@ -37,6 +38,11 @@ public class OmeDeviceDO extends TenantBaseDO {
     private String sn;
     private String firmware;
     private String certFingerprint;
+    /** 每设备接入密钥的 SHA-256 哈希；为空时回退共享 ingest-secret */
+    @JsonIgnore
+    private String deviceSecretHash;
+    /** 设备接入密钥最近签发/重置时间 */
+    private java.time.LocalDateTime deviceSecretUpdatedAt;
     private java.time.LocalDateTime boundAt;
     /** 解绑时间；解绑后 homeId 置空 */
     private java.time.LocalDateTime unbindAt;

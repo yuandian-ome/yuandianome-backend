@@ -43,6 +43,8 @@ public interface ErrorCodeConstants {
     ErrorCode MEDIA_NOT_EXISTS = new ErrorCode(1_020_005_000, "媒体资产不存在");
     ErrorCode MEDIA_CHECKSUM_REQUIRED = new ErrorCode(1_020_005_001, "媒体校验和不能为空");
     ErrorCode MEDIA_PRESIGN_FAILED = new ErrorCode(1_020_005_002, "媒体上传地址签发失败");
+    ErrorCode MEDIA_DEVICE_MISMATCH = new ErrorCode(1_020_005_003, "上传设备与会话设备不一致");
+    ErrorCode MEDIA_TYPE_UNSUPPORTED = new ErrorCode(1_020_005_004, "不支持的媒体类型");
 
     ErrorCode INVENTORY_NOT_EXISTS = new ErrorCode(1_020_006_000, "库存信念不存在");
 
