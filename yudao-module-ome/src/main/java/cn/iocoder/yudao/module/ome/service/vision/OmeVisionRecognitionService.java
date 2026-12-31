@@ -924,8 +924,8 @@ public class OmeVisionRecognitionService {
         String appearance = str(args.get("appearance"));
         String nameSource = args.has("name_source") ? str(args.get("name_source")) : "unknown";
         if (!"label_text".equals(nameSource) && !"barcode".equals(nameSource)) {
-            // Keep the model's generic-category guess as a tentative suggestion; it will
-            // be asked back for confirmation and never committed directly (verified=false).
+            // Keep the model's generic-category guess as a tentative suggestion; it can
+            // still be committed silently when certain=true, otherwise it is asked back.
             if (!name.isBlank()) {
                 nameSource = "appearance_guess";
             }

@@ -966,23 +966,28 @@ public class OmeVisionVoiceService {
                 .url(qwenUrl)
                 .build();
         OmniRealtimeConversation conversation = new OmniRealtimeConversation(param, new VoiceCallback(live));
-        conversation.connect();
+        try {
+            conversation.connect();
 
-        Map<String, Object> extra = new HashMap<>();
-        extra.put("instructions", VOICE_SYSTEM_INSTRUCTIONS);
-        extra.put("tools", buildVoiceTools());
-        extra.put("temperature", 0.1);
-        extra.put("smooth_output", false);
-        conversation.updateSession(OmniRealtimeConfig.builder()
-                .modalities(Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT))
-                .voice("Tina")
-                .inputAudioFormat(OmniRealtimeAudioFormat.PCM_16000HZ_MONO_16BIT)
-                .outputAudioFormat(OmniRealtimeAudioFormat.PCM_24000HZ_MONO_16BIT)
-                .enableTurnDetection(false)
-                .enableInputAudioTranscription(true)
-                .parameters(extra)
-                .build());
-        return conversation;
+            Map<String, Object> extra = new HashMap<>();
+            extra.put("instructions", VOICE_SYSTEM_INSTRUCTIONS);
+            extra.put("tools", buildVoiceTools());
+            extra.put("temperature", 0.1);
+            extra.put("smooth_output", false);
+            conversation.updateSession(OmniRealtimeConfig.builder()
+                    .modalities(Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT))
+                    .voice("Tina")
+                    .inputAudioFormat(OmniRealtimeAudioFormat.PCM_16000HZ_MONO_16BIT)
+                    .outputAudioFormat(OmniRealtimeAudioFormat.PCM_24000HZ_MONO_16BIT)
+                    .enableTurnDetection(false)
+                    .enableInputAudioTranscription(true)
+                    .parameters(extra)
+                    .build());
+            return conversation;
+        } catch (Exception ex) {
+            try { conversation.close(); } catch (Exception ignored) {}
+            throw ex;
+        }
     }
 
     /**
@@ -996,18 +1001,22 @@ public class OmeVisionVoiceService {
         synchronized (live.qwenLock) {
             if (live.ended || live.ending) return;
             OmniRealtimeConversation old = live.conversation;
-            live.conversation = null;
-            if (old != null) {
-                try { old.close(); } catch (Exception ex) {
-                    log.debug("close old Qwen failed", ex);
-                }
-            }
-            if (live.ended || live.ending) return;
             try {
-                live.conversation = buildQwenConversation(live);
+                OmniRealtimeConversation fresh = buildQwenConversation(live);
+                if (live.ended || live.ending) {
+                    try { fresh.close(); } catch (Exception ignored) {}
+                    return;
+                }
+                live.conversation = fresh;
+                if (old != null) {
+                    try { old.close(); } catch (Exception ex) {
+                        log.debug("close old Qwen failed", ex);
+                    }
+                }
                 log.info("[voice.qwen][session {}] conversation reset",
                         live.session.getSessionNo());
             } catch (Exception ex) {
+                // Keep the previous conversation usable if the reconnect failed.
                 log.warn("[voice.qwen][session {}] reset failed: {}",
                         live.session.getSessionNo(), rootMessage(ex));
             }
@@ -1165,11 +1174,7 @@ public class OmeVisionVoiceService {
         } catch (Exception ignored) {}
     }
 
-    /**
-     * Build the per-observe Qwen instruction. While the fridge door stays open the
-     * device keeps observing; tell Qwen what was already handled in this session so
-     * the same item/action isn't recorded twice.
-     */
+    /** Build the per-observe Qwen instruction for a known or uncertain direction. */
     private String buildObserveTrigger(String hint, boolean directionUncertain) {
         return directionUncertain
                 ? OmeVisionRecognitionService.UNKNOWN_DIRECTION_INSTRUCTION
