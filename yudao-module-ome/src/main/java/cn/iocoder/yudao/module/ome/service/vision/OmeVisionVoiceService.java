@@ -512,9 +512,15 @@ public class OmeVisionVoiceService {
                 }
                 String modelAction = str(result.get("action"));
                 if ("put_in".equals(modelAction) || "take_out".equals(modelAction)) {
-                    // Program couldn't judge horizontal movement; accept Qwen's temporal judgement.
+                    // Program couldn't judge horizontal movement; accept Qwen's temporal judgement
+                    // but keep the candidate in confirmation so the user can catch a wrong guess.
                     result.put("direction_uncertain", false);
                     result.put("direction_source", "qwen_visual");
+                    if ("committed".equals(status)) {
+                        result.put("status", "need_confirmation");
+                        result.put("verified", false);
+                        status = "need_confirmation";
+                    }
                     logTiming(live, "direction_qwen", tObserve, "action=" + modelAction);
                 } else if ("committed".equals(status) || "need_confirmation".equals(status)) {
                     result.put("direction_uncertain", true);

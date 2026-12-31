@@ -977,7 +977,8 @@ public class OmeVisionRecognitionService {
 
     public static List<Map<String, Object>> buildTools() {
         Map<String, Object> props = new LinkedHashMap<>();
-        props.put("action", prop("string", "方向明确时填 put_in/take_out；方向无法判定时填 unknown",
+        props.put("action", prop("string",
+                "动作方向：放进填 put_in、拿出填 take_out；方向无法判定或只是对着镜头晃动时填 unknown，禁止默认填 put_in",
                 List.of("put_in", "take_out", "unknown")));
         props.put("name", prop("string", "通用品类名（如矿泉水、牛奶、鸡蛋），不要填品牌名；说不准时留空", null));
         props.put("count", prop("integer", null, null));
