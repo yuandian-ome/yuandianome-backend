@@ -59,19 +59,44 @@ public class OmeVisionRecognitionService {
     private String qwenUrl;
 
     public static final String SYSTEM_INSTRUCTIONS = """
-            你是家庭冰箱管家演示助手。
-            动作方向由程序按水平移动判定：从左往右 = put_in（放入），从右往左 = take_out（拿出）。程序会在 [观察触发] 里给出 action_hint；你调用 record_food_event 时 action 必须和 action_hint 一致，不要自己判断方向。
-            程序会把一次动作的 5 张连续帧拼成一张横向拼图发给你（从左到右按时间顺序，编号 1–5），并通过 action_hint 给出方向。请从拼图中找看得最清楚的一帧，识别物品并调用 record_food_event；不能因为认不出名称就跳过调用。看不清名称或数量时把 certain 设 false。只有所有帧都完全空白、或彻底看不出任何物品时，才简短回答“没看到物品进出”。
-            只有画面能清楚看到包装文字或条码，并且名称、数量都明确时，certain 才能是 true，name_source 必须是 label_text 或 barcode。只凭外形猜、名称/数量不清时必须 certain=false，而且 name 留空，name_source 填 unknown，只在 appearance 描述看到的形状和颜色，不要先猜一个食品名。
-            完全叫不出名字也照样必须调用 record_food_event（name 留空即可）；不要把“不知道它是什么”当成“没看到物品”。
-            不要根据更早的库存、对话历史或物品是否曾经出现过来推断本次动作。
-            调用 record_food_event 后只回报工具结果，不另加猜测。""";
+            你是家庭冰箱食材识别助手，负责识别冰箱门打开期间进出的物品。
+
+            【输入格式】
+            每次会给你一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是同一个动作的连续画面。请选取标签/外形最清楚的一帧识别；同一物品出现在多帧中只算一个，不要按帧重复计数。
+            每次观察都是一个独立的新时间窗口：即使物品和之前某次相同，只要本次 5 帧里出现了新的放进/拿出动作或物品，就必须照常调用 record_food_event；不要回答“没看到新物品”“已记录过”或“和之前一样”。
+
+            【方向规则】
+            - 程序按水平移动判定方向：从左往右 = put_in（放入），从右往左 = take_out（拿出）。
+            - 触发里给出 action_hint 时，record_food_event 的 action 必须与 action_hint 完全一致，禁止自行判断方向。
+            - 触发里说明“方向无法判定”或没有 action_hint 时，请根据 5 帧的时间顺序判断放进还是拿出：
+              * 物品从画面边缘/门外进入，被放下或留在冰箱内，手空着离开 → put_in（放入）；
+              * 物品原本在冰箱内，被手拿住并随手移出画面/离开冰箱 → take_out（拿出）。
+              * 只有确实能看出上述放进或拿出动作时才填 put_in 或 take_out；如果只是把物品对着镜头晃动、看不出放进还是拿出、或动作方向矛盾，action 必须填 unknown，禁止默认填 put_in。系统会在确认问题里追问用户方向。
+
+            【识别与命名规则】
+            - name 填最可能的通用品类名（例如：矿泉水、纯净水、牛奶、酸奶、鸡蛋、苹果），也可以根据清晰外形判断（如透明袋里的鸡蛋）；拿不准就留空。不要填品牌名（如农夫山泉、怡宝），也不要只根据瓶身颜色猜品牌或品类。
+            - 品牌文字确实清晰时最多写在 appearance 或 note 里；看不清就不要写，禁止编造品牌。
+            - name_source：看到包装文字/条码时填 label_text 或 barcode；凭外形判断品类时填 appearance_guess；完全看不出时填 unknown 且 name 留空。
+            - 只要你能确定通用品类和数量（无论是通过标签/条码，还是清晰的外形、包装，例如透明袋里的鸡蛋、橙色瓶盖白瓶身的牛奶），certain 就填 true，系统会静默记入库存，不再向用户追问；只有确实拿不准品类或数量时才填 certain=false（此时 name/count 可作为待确认的猜测，系统会向用户确认），并在 appearance 描述形状、颜色和包装。
+            - count 填画面中实际可见的同类物品数量；看不清数量就留空并设 certain=false，不要默认填 1。
+            - 完全叫不出名字时也必须调用 record_food_event（name 留空即可），不能把“不知道是什么”当成“没看到物品”；只有拼图完全空白或彻底无法辨认时，才不调用工具并简短回答“没看到物品进出”。
+            - 如果只能看到包装（如塑料袋、袋子、盒子、包装盒、瓶子、罐子）而看不出里面装的是什么，不要把包装名当成物品名：name 留空、certain=false、name_source=unknown，在 appearance 里描述包装（例如“透明塑料袋，里面似乎装有物品”）；系统会主动追问用户里面是什么、有几个。
+            - 不要根据更早的库存、历史对话或物品是否曾经出现过来推断本次动作。
+
+            【工具调用】
+            收到 [观察触发] 后按上述规则调用 record_food_event；调用后只回报工具结果，不另加猜测。""";
 
     public static final String TRIGGER_INSTRUCTION_SINGLE = """
-            [动作拼图] 这是一张拼图：从左到右按时间顺序，编号 1–5，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
+            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。能确定通用品类和数量时 certain 填 true；只能凭外形判断时 name_source 填 appearance_guess，拿不准才 certain=false（name 填猜测的通用品类名，实在看不出可留空、name_source 填 unknown），但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
+
+    public static final String UNKNOWN_DIRECTION_INSTRUCTION =
+            "【方向判定】本次程序无法判断左右移动方向。请根据 5 帧的时间顺序判断放进还是拿出：物品从门外进入并被放下/留在冰箱内=put_in（放入）；物品从冰箱内被拿出并随离开画面=take_out（拿出）；确实看不出时才填 unknown，禁止默认填 put_in；系统会在确认问题里追问用户方向。";
+
+    public static final String TRIGGER_INSTRUCTION_DIRECTION_UNKNOWN = """
+            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序检测到明显画面变化，但无法按左右移动判断方向。请根据 5 帧的先后顺序判断：能明确看出放进或拿出时，action 填 put_in 或 take_out；确实看不出时才填 unknown。然后挑选标签、外形最清楚的帧，识别物品名称和数量，调用 record_food_event。能确定通用品类和数量时 certain 填 true；只能凭外形判断时 name_source 填 appearance_guess，拿不准才 certain=false（name 填猜测的通用品类名，实在看不出可留空、name_source 填 unknown），但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
 
     public static final String PHONE_RECOGNITION_INSTRUCTIONS = """
-            你是家庭食材识别助手。用户用手机拍摄了一段短视频，程序从视频中均匀抽取最多 5 帧，从左到右按时间顺序拼成一张横向拼图（编号 1–5）。
+            你是家庭食材识别助手。用户用手机拍摄了一段短视频，程序从视频中均匀抽取最多 5 帧，按时间顺序拼成一张编号 1–5 的拼图（上排从左到右 1–3，下排从左到右 4–5）。
             请识别拼图中看到的主要食材或食品，并调用 record_phone_recognition 工具返回结果：
             - items：识别到的食材列表，每项为字符串，有明确数量时写成如“鸡蛋 2个”“牛奶 1盒”，多项分别列出；
             - summary：用一句简洁自然的中文总结看到的食材，例如“识别到鸡蛋 2 个、牛奶 1 盒”；
@@ -566,10 +591,26 @@ public class OmeVisionRecognitionService {
         return image;
     }
 
+    /** Decode all JPEG/data-url frames once so direction + contact sheet share the decode. */
+    public List<BufferedImage> decodeFrames(List<String> frames) throws Exception {
+        List<BufferedImage> out = new ArrayList<>();
+        if (frames == null) return out;
+        for (String f : frames) out.add(decode(f));
+        return out;
+    }
+
     public String makeContactSheet(List<String> frames) throws Exception {
-        final int tw = 256, th = 144, top = 24;
+        return makeContactSheetDecoded(decodeFrames(frames));
+    }
+
+    public String makeContactSheetDecoded(List<BufferedImage> frames) throws Exception {
+        // 3x2 grid at 384x288 per tile keeps packaging text readable while
+        // preserving numbered temporal order (top row 1-3, bottom row 4-5).
+        final int tw = 384, th = 288, top = 24, colsMax = 3;
         int n = Math.min(5, frames.size());
-        BufferedImage sheet = new BufferedImage(tw * n, th + top, BufferedImage.TYPE_INT_RGB);
+        int cols = Math.min(colsMax, Math.max(1, n));
+        int rows = Math.max(1, (n + colsMax - 1) / colsMax);
+        BufferedImage sheet = new BufferedImage(tw * cols, (th + top) * rows, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = sheet.createGraphics();
         try {
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
@@ -577,15 +618,18 @@ public class OmeVisionRecognitionService {
             g.fillRect(0, 0, sheet.getWidth(), sheet.getHeight());
             g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
             for (int i = 0; i < n; i++) {
-                BufferedImage im = decode(frames.get(i));
+                BufferedImage im = frames.get(i);
                 double scale = Math.min((tw - 4.0) / im.getWidth(), (th - 4.0) / im.getHeight());
                 int nw = Math.max(1, (int) Math.round(im.getWidth() * scale));
                 int nh = Math.max(1, (int) Math.round(im.getHeight() * scale));
-                int x = i * tw + (tw - nw) / 2;
-                int y = top + (th - nh) / 2;
+                int col = i % colsMax;
+                int row = i / colsMax;
+                int cellY = row * (th + top);
+                int x = col * tw + (tw - nw) / 2;
+                int y = cellY + top + (th - nh) / 2;
                 g.drawImage(im, x, y, nw, nh, null);
                 g.setColor(new Color(245, 247, 245));
-                g.drawString(String.valueOf(i + 1), i * tw + 8, 17);
+                g.drawString(String.valueOf(i + 1), col * tw + 8, cellY + 17);
             }
         } finally {
             g.dispose();
@@ -594,7 +638,7 @@ public class OmeVisionRecognitionService {
         ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
         ImageWriteParam param = writer.getDefaultWriteParam();
         param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-        param.setCompressionQuality(0.88f);
+        param.setCompressionQuality(0.90f);
         try (ImageOutputStream ios = ImageIO.createImageOutputStream(out)) {
             writer.setOutput(ios);
             writer.write(null, new IIOImage(sheet, null, null), param);
@@ -607,10 +651,17 @@ public class OmeVisionRecognitionService {
     public static class Direction {
         public String hint;
         public Double dx;
+        /** Max fraction of changed pixels vs frame 0 (any direction). */
+        public double motion;
 
         Direction(String hint, Double dx) {
+            this(hint, dx, 0.0);
+        }
+
+        Direction(String hint, Double dx, double motion) {
             this.hint = hint;
             this.dx = dx;
+            this.motion = motion;
         }
     }
 
@@ -619,10 +670,22 @@ public class OmeVisionRecognitionService {
             return new Direction(null, null);
         }
         try {
+            return estimateDirectionFromPositionsDecoded(decodeFrames(frames));
+        } catch (Exception ex) {
+            log.warn("[position] skipped", ex);
+            return new Direction(null, null);
+        }
+    }
+
+    public Direction estimateDirectionFromPositionsDecoded(List<BufferedImage> frames) {
+        if (frames == null || frames.size() < 3) {
+            return new Direction(null, null, 0.0);
+        }
+        try {
             int w = 320, h = 180;
             int[][] gray = new int[Math.min(5, frames.size())][w * h];
             for (int i = 0; i < gray.length; i++) {
-                BufferedImage im = decode(frames.get(i));
+                BufferedImage im = frames.get(i);
                 BufferedImage scaled = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
                 Graphics2D g = scaled.createGraphics();
                 g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
@@ -637,35 +700,41 @@ public class OmeVisionRecognitionService {
                 }
             }
             List<int[]> rows = new ArrayList<>(); // [i, area, cx10]
+            int maxChanged = 0;
             for (int i = 1; i < gray.length; i++) {
                 boolean[][] mask = new boolean[h][w];
+                int changed = 0;
                 for (int y = 0; y < h; y++) {
                     for (int x = 0; x < w; x++) {
-                        mask[y][x] = Math.abs(gray[i][y * w + x] - gray[0][y * w + x]) > 25;
+                        boolean m = Math.abs(gray[i][y * w + x] - gray[0][y * w + x]) > 25;
+                        mask[y][x] = m;
+                        if (m) changed++;
                     }
                 }
+                if (changed > maxChanged) maxChanged = changed;
                 int[] comp = largestComponent(mask, w, h);
                 if (comp[0] >= 20) {
                     rows.add(new int[]{i, comp[0], (int) Math.round(comp[1] * 10)});
                 }
             }
+            double motion = maxChanged / (double) (w * h);
             if (rows.size() < 2) {
-                return new Direction(null, null);
+                return new Direction(null, null, motion);
             }
             int biggest = 0;
             for (int[] r : rows) biggest = Math.max(biggest, r[1]);
             List<int[]> sig = new ArrayList<>();
             for (int[] r : rows) if (r[1] >= biggest * 0.15) sig.add(r);
             if (sig.size() < 2) {
-                return new Direction(null, null);
+                return new Direction(null, null, motion);
             }
             double dx = (sig.get(sig.size() - 1)[2] - sig.get(0)[2]) / 10.0 / 320.0;
-            if (dx > 0.08) return new Direction("put_in", dx);
-            if (dx < -0.08) return new Direction("take_out", dx);
-            return new Direction(null, dx);
+            if (dx > 0.08) return new Direction("put_in", dx, motion);
+            if (dx < -0.08) return new Direction("take_out", dx, motion);
+            return new Direction(null, dx, motion);
         } catch (Exception ex) {
             log.warn("[position] skipped", ex);
-            return new Direction(null, null);
+            return new Direction(null, null, 0.0);
         }
     }
 
@@ -845,7 +914,8 @@ public class OmeVisionRecognitionService {
     public Map<String, Object> normalizeToolResult(JsonObject args, String forcedAction) {
         String action = ("put_in".equals(forcedAction) || "take_out".equals(forcedAction))
                 ? forcedAction : str(args.get("action"));
-        if (!"put_in".equals(action) && !"take_out".equals(action)) {
+        boolean directionUnknown = forcedAction == null && "unknown".equals(action);
+        if (!"put_in".equals(action) && !"take_out".equals(action) && !directionUnknown) {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("status", "error");
             out.put("message", "action 必须是 put_in 或 take_out");
@@ -855,7 +925,11 @@ public class OmeVisionRecognitionService {
         String appearance = str(args.get("appearance"));
         String nameSource = args.has("name_source") ? str(args.get("name_source")) : "unknown";
         if (!"label_text".equals(nameSource) && !"barcode".equals(nameSource)) {
-            name = "";
+            // Keep the model's generic-category guess as a tentative suggestion; it can
+            // still be committed silently when certain=true, otherwise it is asked back.
+            if (!name.isBlank()) {
+                nameSource = "appearance_guess";
+            }
         }
         String unit = args.has("unit") && !str(args.get("unit")).isBlank() ? str(args.get("unit")) : "份";
         Integer count = toInt(args.get("count"));
@@ -863,6 +937,17 @@ public class OmeVisionRecognitionService {
                 && args.get("certain").getAsJsonPrimitive().isBoolean()
                 && args.get("certain").getAsBoolean();
         String note = str(args.get("note"));
+        boolean packagingOnly = isPackagingName(name)
+                || (name.isBlank() && mentionsPackaging(appearance));
+        if (packagingOnly) {
+            // Only the container/packaging was recognized: ask what is inside and how many.
+            if (appearance.isBlank()) appearance = name;
+            name = "";
+            nameSource = "unknown";
+            count = null;
+            unit = "份";
+            certain = false;
+        }
         boolean blank = name.isEmpty() && count == null
                 && (appearance.isEmpty() || containsAny(appearance + " " + note,
                 "无明显", "无变化", "没看到", "未看到", "没有看到", "看不到"));
@@ -873,8 +958,7 @@ public class OmeVisionRecognitionService {
             return out;
         }
         boolean verified = certain && !name.isEmpty()
-                && ("label_text".equals(nameSource) || "barcode".equals(nameSource))
-                && count != null && count > 0;
+                && count != null && count > 0 && !directionUnknown;
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", verified ? "committed" : "need_confirmation");
         out.put("action", action);
@@ -886,6 +970,7 @@ public class OmeVisionRecognitionService {
         out.put("appearance", appearance);
         out.put("note", note);
         out.put("verified", verified);
+        out.put("packaging_only", packagingOnly);
         return out;
     }
 
@@ -907,10 +992,43 @@ public class OmeVisionRecognitionService {
         return false;
     }
 
+    /** True when a candidate name refers only to packaging/container, not its contents. */
+    public static boolean isPackagingName(String name) {
+        if (name == null) return false;
+        String x = name.trim();
+        if (x.isEmpty()) return false;
+        String s = x.replaceAll("透明|白色|黑色|红色|蓝色|绿色|黄色|大号|小号|大的|小的|塑料|玻璃|纸质|纸|密封|保鲜|食品级|的", "");
+        if (s.matches("^(包装|包装袋|包装盒|袋|袋子|盒|盒子|瓶|瓶子|罐|罐子|箱|箱子|桶|容器)$")) return true;
+        return s.length() <= 5
+                && s.matches(".*(塑料袋|包装袋|保鲜袋|纸袋|袋子|袋|包装盒|塑料盒|纸盒|盒子|盒|塑料瓶|玻璃瓶|瓶子|瓶|罐子|罐|箱子|箱|桶|包装|容器)$");
+    }
+
+    public static boolean mentionsPackaging(String text) {
+        if (text == null) return false;
+        return text.matches(".*(塑料袋|包装袋|保鲜袋|纸袋|袋装|塑料盒|盒子|纸盒|包装盒|保鲜盒|盒装|塑料瓶|玻璃瓶|瓶子|罐子|易拉罐|罐头|纸箱|箱子|桶装|容器).*");
+    }
+
+    /** Extract a short packaging description for the clarification question. */
+    public static String packagingLabel(String appearance) {
+        String a = appearance == null ? "" : appearance.trim();
+        if (a.isEmpty()) return "包装";
+        int cut = a.length();
+        for (String sep : new String[]{",", "，", "。", "；", ";", "、", "里面", "里装", "装的"}) {
+            int idx = a.indexOf(sep);
+            if (idx > 0 && idx < cut) cut = idx;
+        }
+        String prefix = a.substring(0, cut).trim();
+        prefix = prefix.replaceFirst("^(一个|一只|一件|一包|一袋|一盒|这个|那个|透明)", "");
+        if (!prefix.isEmpty() && prefix.length() <= 16 && mentionsPackaging(prefix)) return prefix;
+        return a.length() <= 16 ? a : prefix.isEmpty() ? "包装" : prefix;
+    }
+
     public static List<Map<String, Object>> buildTools() {
         Map<String, Object> props = new LinkedHashMap<>();
-        props.put("action", prop("string", null, List.of("put_in", "take_out")));
-        props.put("name", prop("string", "候选物品名；说不准时留空", null));
+        props.put("action", prop("string",
+                "动作方向：放进填 put_in、拿出填 take_out；方向无法判定或只是对着镜头晃动时填 unknown，禁止默认填 put_in",
+                List.of("put_in", "take_out", "unknown")));
+        props.put("name", prop("string", "最可能的通用品类名（如矿泉水、牛奶、鸡蛋），不要填品牌名；完全看不出时留空", null));
         props.put("count", prop("integer", null, null));
         props.put("unit", prop("string", null, null));
         props.put("certain", prop("boolean", null, null));
@@ -925,9 +1043,12 @@ public class OmeVisionRecognitionService {
 
         Map<String, Object> function = new LinkedHashMap<>();
         function.put("name", "record_food_event");
-        function.put("description", "收到 [观察触发] 后，必须调用本工具登记冰箱物品进出事件。"
-                + "只有看到清晰包装文字/条码并且数量明确时，certain 才能为 true；"
-                + "只能凭外形猜、看不清名称或数量时必须为 false。");
+        function.put("description", "收到 [观察触发] 后必须调用本工具登记本次动作。"
+                + "name 只填通用品类名（矿泉水/牛奶/鸡蛋等），不填品牌；"
+                + "方向无法判定时 action 填 unknown；"
+                + "能确定通用品类和数量时 certain 为 true（系统静默记入库存），"
+                + "拿不准时 certain=false（系统会向用户确认）；"
+                + "凭外形判断时 name_source=appearance_guess。");
         function.put("parameters", params);
 
         Map<String, Object> tool = new LinkedHashMap<>();

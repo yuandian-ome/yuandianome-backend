@@ -32,6 +32,8 @@ import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
+import java.awt.image.BufferedImage;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -50,6 +52,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -72,20 +75,28 @@ public class OmeVisionVoiceService {
     private static final String FOLLOW_UP_QUESTION = "请把下面这句确认问题原样用中文语音说出来，只问这一句，不要补充解释，然后等待用户回答：\n";
     private static final String ANSWER_INSTRUCTION = "用户已回答刚确认的问题。必须调用 resolve_food_clarification 工具，不能只用语音回复；"
             + "confirmed=true 表示确认或用户给出了正确名称/数量，confirmed=false 表示否认或不知道。"
-            + "若有用户纠正，请填 corrected_name / corrected_count / corrected_unit，并带上 clarification_id。";
-    private static final String RESOLVE_SPOKEN_ACK = "用户已确认后，请只用一句很短的语音告诉用户：已确认，关门后会统一记入库存。不要多问。";
+            + "若有用户纠正，请填 corrected_name / corrected_count / corrected_unit，并带上 clarification_id。"
+            + "只有当用户明确说出“放进”或“拿出”时才填 corrected_action（put_in/take_out）；"
+            + "corrected_action 必须是英文枚举值：放进填 put_in，拿出填 take_out，不能填中文；"
+            + "用户没有明确说方向时不要猜、不要填 corrected_action。";
+    private static final String RESOLVE_SPOKEN_ACK = "用户已确认后，请只说出“已确认”三个字，不要补充其他话。";
     private static final String QUESTION_SPOKEN_ACK = "请用一句很短的语音向用户确认已取消这次记录。不要多问。";
 
     private static final String VOICE_SYSTEM_INSTRUCTIONS = OmeVisionRecognitionService.SYSTEM_INSTRUCTIONS + """
             
+            【语音会话规则】
             收到 record_food_event 的工具结果后：
             - status=committed：不要说话，不要生成任何后续回复；程序会静默记下结果。
-            - status=need_confirmation：把返回的 question 原样问出来，等用户回答；不要说“已记录”，不要编造。
-            用户回答确认问题时，必须调用 resolve_food_clarification，不能只用语音回复；即使你打算取消，也要调用它并传 confirmed=false：
-            - 用户确认或给出名称/数量时，confirmed=true，并把 corrected_name / corrected_count / corrected_unit 一起传入；
-            - 用户说“不是”“不知道”“没听清”“不用记了”“算了”“别管”等且没有给出新名称时，confirmed=false，不要编造 corrected_*；这是结束指令，工具会取消。
-            如果工具返回 needs_clarification：把返回的 question 原样问出来，然后继续等用户回答同一件事；不要重新开始，也不要忘记已有信息。
-            如果工具返回 committed：用一句很短的语音反馈，引用返回的 summary，告诉用户已确认并入库。
+            - status=need_confirmation：把返回的 question 原样用中文语音问出来，只问这一句，不要说“已记录”，不要编造，然后等待用户回答。
+
+            用户回答确认问题时，必须调用 resolve_food_clarification，不能只用语音回复；即使打算取消也要调用并传 confirmed=false：
+            - confirmed=true：用户确认，或给出了/纠正了名称、数量、单位；有纠正时填写 corrected_name / corrected_count / corrected_unit，不要编造用户没说的内容。
+            - confirmed=false：用户说“不是”“不知道”“没听清”“不用记了”“算了”“别管”等且没有给出新名称；这是取消指令，不要编造 corrected_*。
+            - corrected_action 只有在用户明确说出“放进”或“拿出”时才填写；值必须是英文枚举：放进填 put_in，拿出填 take_out（不能填中文）。用户没明确说方向时必须留空，不要猜。用户只回答了名称/数量、没回答方向时，仍然调用 confirmed=true 并只填名称/数量，系统会继续追问方向。
+
+            如果工具返回 needs_clarification：把返回的 question 原样问出来，继续等待用户回答同一件事；不要重新开始，也不要丢失已确认的信息。
+            如果工具返回 committed：只说出“已确认”，不要补充其他话。
+            除非工具要求，不要闲聊、解释流程或补充猜测。
             """;
 
     @Value("${DASHSCOPE_API_KEY:}")
@@ -97,6 +108,10 @@ public class OmeVisionVoiceService {
     /** 连接空闲超过该时间且无任何入站消息（含 ping）时回收；<=0 关闭回收。 */
     @Value("${ome.vision.ws-idle-timeout-ms:240000}")
     private long wsIdleTimeoutMs;
+    @Value("${ome.vision.cached-ack-enabled:true}")
+    private boolean cachedAckEnabled;
+    @Value("${ome.vision.frame-io-timeout-ms:2000}")
+    private long frameIoTimeoutMs;
 
     @org.springframework.beans.factory.annotation.Autowired
     private OmeVisionRecognitionService recognitionService;
@@ -120,9 +135,18 @@ public class OmeVisionVoiceService {
     private final Gson gson = new Gson();
     private final ConcurrentHashMap<String, LiveVoice> liveBySessionNo = new ConcurrentHashMap<>();
     private ScheduledExecutorService idleReaper;
+    private final ExecutorService frameExecutor = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "ome-vision-frames");
+        t.setDaemon(true);
+        return t;
+    });
+    /** Fixed spoken acknowledgements pre-generated with the same Omni voice (24k mono PCM16). */
+    private volatile byte[] ackConfirmedPcm;
+    private volatile byte[] ackCancelledPcm;
 
     @PostConstruct
     public void startIdleReaper() {
+        initVoiceResources();
         idleReaper = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "ome-voice-ws-reaper");
             thread.setDaemon(true);
@@ -136,6 +160,57 @@ public class OmeVisionVoiceService {
         if (idleReaper != null) {
             idleReaper.shutdownNow();
         }
+        frameExecutor.shutdownNow();
+    }
+
+    public void initVoiceResources() {
+        ackConfirmedPcm = loadResource("voice/ack_confirmed.pcm");
+        ackCancelledPcm = loadResource("voice/ack_cancelled.pcm");
+        log.info("[vision.voice] cached ack pcm: confirmed={} bytes, cancelled={} bytes, enabled={}",
+                ackConfirmedPcm == null ? -1 : ackConfirmedPcm.length,
+                ackCancelledPcm == null ? -1 : ackCancelledPcm.length,
+                cachedAckEnabled);
+    }
+
+    private byte[] loadResource(String name) {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream(name)) {
+            if (in == null) return null;
+            byte[] data = in.readAllBytes();
+            return data.length > 0 ? data : null;
+        } catch (Exception ex) {
+            log.warn("[vision.voice] could not load {}: {}", name, ex.toString());
+            return null;
+        }
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+    }
+
+    private static void logTiming(LiveVoice live, String stage, long startNanos, String extra) {
+        String sessionNo = live == null || live.session == null ? "-" : live.session.getSessionNo();
+        log.info("[vision.timing][session {}] stage={} ms={}{}", sessionNo, stage, elapsedMs(startNanos),
+                (extra == null || extra.isBlank()) ? "" : " " + extra);
+    }
+
+    private static void logTiming(LiveVoice live, String stage, long startNanos) {
+        logTiming(live, stage, startNanos, "");
+    }
+
+    /** Push a pre-generated fixed acknowledgement; returns false if no cache is available. */
+    private boolean sendCachedAck(LiveVoice live, long candidateId, boolean confirmed) {
+        if (!cachedAckEnabled) return false;
+        byte[] pcm = confirmed ? ackConfirmedPcm : ackCancelledPcm;
+        if (pcm == null || pcm.length == 0) return false;
+        long t0 = System.nanoTime();
+        sendSpeakStart(live, "ack", candidateId);
+        int chunk = 3840; // 40 ms @ 24 kHz mono PCM16, keeps device aplay streaming smooth
+        for (int off = 0; off < pcm.length; off += chunk) {
+            sendBinary(live, Arrays.copyOfRange(pcm, off, Math.min(pcm.length, off + chunk)));
+        }
+        sendSpeakDone(live, "ack", candidateId);
+        logTiming(live, "cached_ack", t0, "confirmed=" + confirmed + " bytes=" + pcm.length);
+        return true;
     }
 
     private void reapIdleConnections() {
@@ -257,6 +332,24 @@ public class OmeVisionVoiceService {
             List<Map<String, Object>> written = new ArrayList<>();
             for (Candidate c : candidates) {
                 if ("cancelled".equals(c.state)) continue;
+                if (c.frameFuture != null) {
+                    try {
+                        List<Long> ids = c.frameFuture.get(frameIoTimeoutMs, TimeUnit.MILLISECONDS);
+                        if (ids != null && !ids.isEmpty()) {
+                            boolean linkedLate = false;
+                            for (Long id : ids) {
+                                if (id != null && !c.frameAssetIds.contains(id)) {
+                                    c.frameAssetIds.add(id);
+                                    linkedLate = true;
+                                }
+                            }
+                            if (linkedLate) visionFrameService.linkCandidate(ids, c.id);
+                        }
+                    } catch (Exception ex) {
+                        log.warn("[vision.frames][session {}] wait before end failed: {}",
+                                live.session.getSessionNo(), ex.toString());
+                    }
+                }
                 boolean committed = "committed".equals(c.state) || "confirmed".equals(c.state)
                         || Boolean.TRUE.equals(c.result.get("verified"));
                 String name = str(c.result.get("name"));
@@ -339,45 +432,121 @@ public class OmeVisionVoiceService {
             sendError(live, "已关闭开关门时识别食材，无法识别画面");
             return;
         }
+        long tObserve = System.nanoTime();
         try {
-            OmeVisionRecognitionService.Direction d = recognitionService.estimateDirectionFromPositions(frames);
+            long tStage = System.nanoTime();
+            List<BufferedImage> decoded = recognitionService.decodeFrames(frames);
+            logTiming(live, "decode_frames", tStage, "frames=" + decoded.size());
+            tStage = System.nanoTime();
+            OmeVisionRecognitionService.Direction d = recognitionService.estimateDirectionFromPositionsDecoded(decoded);
+            logTiming(live, "direction", tStage, "hint=" + d.hint + " dx=" + d.dx
+                    + " motion=" + String.format(java.util.Locale.ROOT, "%.4f", d.motion));
             String hint = d.hint;
             if (hint == null && inputActionHint != null
                     && ("put_in".equals(inputActionHint) || "take_out".equals(inputActionHint))) {
                 hint = inputActionHint;
             }
+            boolean directionUncertain = false;
             if (hint == null) {
-                sendError(live, "没看清左右方向，无法判断放入/拿出");
-                return;
+                if (d.motion >= 0.008) {
+                    // There is a real visible action (e.g. lifting/placing vertically);
+                    // don't drop it: let Qwen identify the item and infer/ask direction.
+                    directionUncertain = true;
+                    logTiming(live, "direction_uncertain", tObserve, "motion=" + d.motion);
+                } else {
+                    logTiming(live, "observe_retry", tObserve, "reason=direction_unknown dx=" + d.dx
+                            + " motion=" + d.motion);
+                    sendObserveRetry(live, "direction_unknown", "没看清左右方向，请再放一次或拿一次");
+                    return;
+                }
             }
-            String sheet = recognitionService.makeContactSheet(frames);
+            tStage = System.nanoTime();
+            String sheet = recognitionService.makeContactSheetDecoded(decoded);
+            logTiming(live, "contact_sheet", tStage);
             if (sheet == null) {
-                sendError(live, "frames could not be decoded");
+                logTiming(live, "observe_retry", tObserve, "reason=bad_frames");
+                sendObserveRetry(live, "bad_frames", "画面无法解析，请重新观察");
                 return;
             }
             // 上传抽帧和等待模型回复都要几秒到几十秒，不能占用 live.lock，
             // 否则同一连接上的 audio / abort / end 会被整段阻塞。
-            List<Long> frameAssetIds = visionFrameService.recordFrames(live.session, frames);
+            // 帧入库改为异步，不阻塞 Qwen 识别；候选创建后补链，end() 写库前最多等 frameIoTimeoutMs。
+            long tFrames = System.nanoTime();
+            CompletableFuture<List<Long>> frameFuture = CompletableFuture.supplyAsync(
+                    () -> visionFrameService.recordFrames(live.session, frames), frameExecutor);
+            frameFuture.whenComplete((ids, ex) -> {
+                if (ex != null) {
+                    log.warn("[vision.frames][session {}] async record failed: {}",
+                            live.session.getSessionNo(), ex.toString());
+                } else {
+                    logTiming(live, "record_frames_async", tFrames, "count=" + (ids == null ? 0 : ids.size()));
+                }
+            });
 
+            long tQwen = System.nanoTime();
             live.conversation.appendAudio(Base64.getEncoder().encodeToString(new byte[32000]));
             live.conversation.appendVideo(sheet);
             live.conversation.commit();
-            ActiveTurn turn = awaitTurn(live, OmeVisionRecognitionService.ACTION_HINT_INSTRUCTIONS.get(hint)
-                    + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_SINGLE, Collections.singletonList(OmniRealtimeModality.TEXT), 75);
+            ActiveTurn turn = awaitTurn(live, buildObserveTrigger(hint, directionUncertain),
+                    Collections.singletonList(OmniRealtimeModality.TEXT), 75);
+            logTiming(live, "round1_recognize", tQwen);
 
             JsonObject recordCall = findCall(turn, "record_food_event");
             if (recordCall == null) {
-                sendError(live, "Qwen 没有调用 record_food_event");
+                log.info("[voice.nocall][session {}] text={}", live.session.getSessionNo(),
+                        abbreviate(turn.text.toString(), 300));
+                logTiming(live, "observe_retry", tObserve, "reason=no_food detail=no_tool_call");
+                sendObserveRetry(live, "no_food", "没看清物品，请把物品对着镜头再试一次");
                 return;
             }
             JsonObject args = parseArgs(recordCall);
+            log.info("[voice.tool][session {}] record_food_event args={}",
+                    live.session.getSessionNo(), args);
             Map<String, Object> result = recognitionService.normalizeToolResult(args, hint);
-            Candidate c = new Candidate(live.nextCandidateId.getAndIncrement(), result, hint);
-            if (!frameAssetIds.isEmpty()) {
-                c.frameAssetIds.addAll(frameAssetIds);
-                visionFrameService.linkCandidate(frameAssetIds, c.id);
-            }
             String status = str(result.get("status"));
+            if (Boolean.TRUE.equals(result.get("packaging_only"))) {
+                logTiming(live, "packaging_only", tObserve);
+            }
+            if (directionUncertain) {
+                if ("error".equals(status)) {
+                    logTiming(live, "observe_retry", tObserve, "reason=no_food detail=invalid_action");
+                    sendObserveRetry(live, "no_food", "没看清物品，请把物品对着镜头再试一次");
+                    return;
+                }
+                String modelAction = str(result.get("action"));
+                if ("put_in".equals(modelAction) || "take_out".equals(modelAction)) {
+                    // Program couldn't judge horizontal movement; accept Qwen's temporal judgement.
+                    result.put("direction_uncertain", false);
+                    result.put("direction_source", "qwen_visual");
+                    logTiming(live, "direction_qwen", tObserve, "action=" + modelAction);
+                } else if ("committed".equals(status) || "need_confirmation".equals(status)) {
+                    result.put("direction_uncertain", true);
+                    result.put("direction_source", "unknown");
+                    result.put("action", "unknown");
+                    result.put("status", "need_confirmation");
+                    result.put("verified", false);
+                    status = "need_confirmation";
+                }
+            }
+            if (!"committed".equals(status) && !"need_confirmation".equals(status)) {
+                sendFunctionOutput(live, recordCall, result);
+                if ("no_visible_change".equals(status)) {
+                    logTiming(live, "observe_retry", tObserve, "reason=no_food detail=no_visible_change");
+                    sendObserveRetry(live, "no_food", "没看清物品，请把物品对着镜头再试一次");
+                    return;
+                }
+                sendError(live, "recognition returned " + status);
+                return;
+            }
+            Candidate c = new Candidate(live.nextCandidateId.getAndIncrement(), result, hint);
+            c.frameFuture = frameFuture;
+            if (frameFuture != null) {
+                frameFuture.thenAccept(ids -> {
+                    if (ids == null || ids.isEmpty()) return;
+                    c.frameAssetIds.addAll(ids);
+                    visionFrameService.linkCandidate(ids, c.id);
+                });
+            }
             if ("committed".equals(status)) {
                 synchronized (live.lock) {
                     if (live.ended || live.ending) return;
@@ -386,11 +555,8 @@ public class OmeVisionVoiceService {
                 }
                 sendFunctionOutput(live, recordCall, result);
                 sendCandidate(live, c);
-                return;
-            }
-            if (!"need_confirmation".equals(status)) {
-                sendFunctionOutput(live, recordCall, result);
-                sendError(live, "recognition returned " + status);
+                logTiming(live, "observe_total", tObserve, "status=committed");
+                resetQwenConversation(live);
                 return;
             }
 
@@ -413,15 +579,18 @@ public class OmeVisionVoiceService {
                     "status", "need_confirmation", "question", c.question);
             sendJson(live, questionEvent);
 
+            long tSpeak = System.nanoTime();
             sendSpeakStart(live, "question", c.id);
             awaitTurn(live, FOLLOW_UP_QUESTION + c.question,
                     Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
+            logTiming(live, "question_speak", tSpeak);
             sendSpeakDone(live, "question", c.id);
             if (!voiceConsent) {
                 // 未授权语音上云解析：不等待、也不解析用户录音，候选保持待确认由 App 端确认
                 sendJson(live, obj("type", "answer_done", "candidateId", c.id,
                         "status", "voice_consent_off"));
             }
+            logTiming(live, "observe_total", tObserve, "status=need_confirmation");
             } catch (Exception ex) {
                 log.warn("[voice.observe][session {}] failed", live.session.getId(), ex);
                 sendError(live, "observe failed: " + rootMessage(ex));
@@ -440,7 +609,10 @@ public class OmeVisionVoiceService {
             return;
         }
         try {
-            observe(live, extractFiveFrames(videoBase64), inputActionHint);
+            long tExtract = System.nanoTime();
+            List<String> frames = extractFiveFrames(videoBase64);
+            logTiming(live, "extract_frames", tExtract, "frames=" + frames.size());
+            observe(live, frames, inputActionHint);
         } catch (Exception ex) {
             log.warn("[voice.observeVideo][session {}] failed", live.session.getId(), ex);
             sendError(live, "observe video failed: " + rootMessage(ex));
@@ -470,7 +642,7 @@ public class OmeVisionVoiceService {
             Path logFile = dir.resolve("ffmpeg.log");
             ProcessBuilder pb = new ProcessBuilder(ffmpegPath, "-hide_banner", "-nostdin",
                     "-loglevel", "error", "-i", input.toString(), "-an",
-                    "-vf", "fps=4,scale=640:-2", "-frames:v", "5", "-q:v", "3",
+                    "-vf", "fps=4,scale=640:-2", "-frames:v", "60", "-q:v", "3",
                     "-y", pattern.toString());
             pb.redirectErrorStream(true);
             pb.redirectOutput(logFile.toFile());
@@ -487,13 +659,16 @@ public class OmeVisionVoiceService {
             List<Path> files;
             try (var walk = Files.walk(dir)) {
                 files = walk.filter(p -> p.getFileName().toString().matches("frame_\\d+\\.jpg"))
-                        .sorted(Comparator.comparing(Path::toString)).limit(5).toList();
+                        .sorted(Comparator.comparingInt(OmeVisionVoiceService::frameIndex)).toList();
             }
-            if (files.size() != 5) {
-                throw new IllegalStateException("server ffmpeg produced " + files.size() + " frames: " + log);
+            if (files.isEmpty()) {
+                throw new IllegalStateException("server ffmpeg produced no frames: " + log);
             }
+            // ffmpeg 已按 4fps 解码整段视频（不再只取前 5 帧≈前 1 秒），
+            // 这里从全部帧中均匀取 5 帧，保证动作发生在片段后半段时也能被看到。
+            List<Path> picked = pickUniformFrames(files, 5);
             List<String> frames = new ArrayList<>();
-            for (Path f : files) frames.add(Base64.getEncoder().encodeToString(Files.readAllBytes(f)));
+            for (Path f : picked) frames.add(Base64.getEncoder().encodeToString(Files.readAllBytes(f)));
             return frames;
         } finally {
             try (var walk = Files.walk(dir)) {
@@ -502,6 +677,30 @@ public class OmeVisionVoiceService {
                 });
             } catch (Exception ignored) {}
         }
+    }
+
+    private static int frameIndex(Path path) {
+        String name = path.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        try {
+            return Integer.parseInt(name.substring("frame_".length(), dot));
+        } catch (Exception ex) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    private static List<Path> pickUniformFrames(List<Path> all, int want) {
+        List<Path> picked = new ArrayList<>(want);
+        if (all.size() >= want) {
+            for (int i = 0; i < want; i++) {
+                int idx = (int) Math.round(i * (all.size() - 1) / (double) (want - 1));
+                picked.add(all.get(idx));
+            }
+        } else {
+            picked.addAll(all);
+            while (picked.size() < want) picked.add(all.get(all.size() - 1));
+        }
+        return picked;
     }
 
     public void audio(LiveVoice live, String base64Pcm) {
@@ -631,10 +830,14 @@ public class OmeVisionVoiceService {
     private void resolveUserAnswer(LiveVoice live) throws Exception {
         Candidate c = live.awaiting;
         if (c == null) return;
+        long tResolve = System.nanoTime();
         ActiveTurn turn = awaitTurn(live, ANSWER_INSTRUCTION + " clarification_id=" + c.id,
                 Collections.singletonList(OmniRealtimeModality.TEXT), 90);
+        logTiming(live, "round3_resolve", tResolve);
         JsonObject call = findCall(turn, "resolve_food_clarification");
         if (call == null) {
+            log.info("[voice.nocall][session {}] resolve text={}", live.session.getSessionNo(),
+                    abbreviate(turn.text.toString(), 300));
             sendError(live, "Qwen 没有调用 resolve_food_clarification");
             return;
         }
@@ -652,11 +855,24 @@ public class OmeVisionVoiceService {
             out.put("summary", "已取消这次记录。");
             sendFunctionOutput(live, call, out);
             sendJson(live, obj("type", "answer_ack", "candidateId", c.id, "status", "cancelled"));
-            sendSpeakStart(live, "ack", c.id);
-            awaitTurn(live, QUESTION_SPOKEN_ACK, Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
-            sendSpeakDone(live, "ack", c.id);
+            if (!sendCachedAck(live, c.id, false)) {
+                sendSpeakStart(live, "ack", c.id);
+                long tAck = System.nanoTime();
+                awaitTurn(live, QUESTION_SPOKEN_ACK, Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
+                logTiming(live, "ack_voice", tAck, "cached=false");
+                sendSpeakDone(live, "ack", c.id);
+            }
             sendJson(live, obj("type", "answer_done", "candidateId", c.id));
+            resetQwenConversation(live);
             return;
+        }
+        String correctedActionRaw = firstArg(args, "corrected_action", "correctedAction", "action", "direction");
+        String correctedAction = normalizeActionValue(correctedActionRaw);
+        log.info("[voice.resolve][session {}] candidate={} confirmed={} args={} action={}",
+                live.session.getSessionNo(), c.id, confirmed, args, correctedAction);
+        if (correctedAction != null) {
+            c.result.put("action", correctedAction);
+            c.result.put("direction_uncertain", false);
         }
         String corrected = args.has("corrected_name") ? cleanUserValue(str(args.get("corrected_name"))) : "";
         if (!corrected.isBlank()) {
@@ -675,16 +891,72 @@ public class OmeVisionVoiceService {
             String u = cleanUserValue(str(args.get("corrected_unit")));
             if (!u.isBlank()) c.result.put("unit", u);
         }
-        if (str(c.result.get("name")).isBlank()) {
+        String currentName = str(c.result.get("name"));
+        boolean stillPackaging = Boolean.TRUE.equals(c.result.get("packaging_only"))
+                && OmeVisionRecognitionService.isPackagingName(currentName);
+        if (currentName.isBlank() || stillPackaging) {
+            if (stillPackaging) {
+                // User only repeated the packaging name; clear it and ask what's inside again.
+                c.result.put("name", "");
+                c.result.put("name_source", "unknown");
+                c.question = makeQuestion(c.result);
+            }
             // We still don't know the name; keep the same candidate awaiting and ask again.
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("status", "needs_clarification");
             out.put("question", c.question);
             sendFunctionOutput(live, call, out);
             sendJson(live, obj("type", "question", "candidateId", c.id, "status", "need_confirmation", "question", c.question));
+            long tRepeat = System.nanoTime();
             sendSpeakStart(live, "question", c.id);
             awaitTurn(live, FOLLOW_UP_QUESTION + c.question,
                     Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
+            logTiming(live, "question_repeat_speak", tRepeat);
+            sendSpeakDone(live, "question", c.id);
+            return;
+        }
+        if (Boolean.TRUE.equals(c.result.get("packaging_only"))) {
+            if (toInt(c.result.get("count")) == null) {
+                String name = str(c.result.get("name"));
+                String action = str(c.result.get("action"));
+                String verb = "put_in".equals(action) ? "放进" : "拿出";
+                String lead = Boolean.TRUE.equals(c.result.get("direction_uncertain"))
+                        ? "你刚是放进冰箱还是拿出冰箱的" : "你刚" + verb + "冰箱的";
+                String countQuestion = lead + name + "，有几个？";
+                c.question = countQuestion;
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("status", "needs_clarification");
+                out.put("question", countQuestion);
+                sendFunctionOutput(live, call, out);
+                sendJson(live, obj("type", "question", "candidateId", c.id,
+                        "status", "need_confirmation", "question", countQuestion));
+                long tRepeat = System.nanoTime();
+                sendSpeakStart(live, "question", c.id);
+                awaitTurn(live, FOLLOW_UP_QUESTION + countQuestion,
+                        Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
+                logTiming(live, "count_repeat_speak", tRepeat);
+                sendSpeakDone(live, "question", c.id);
+                return;
+            }
+            c.result.put("packaging_only", false);
+        }
+        if (Boolean.TRUE.equals(c.result.get("direction_uncertain"))) {
+            String name = str(c.result.get("name"));
+            String dirQuestion = name.isBlank()
+                    ? "你刚是放进冰箱还是拿出冰箱？"
+                    : "你刚" + name + "是放进冰箱还是拿出冰箱？";
+            c.question = dirQuestion;
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("status", "needs_clarification");
+            out.put("question", dirQuestion);
+            sendFunctionOutput(live, call, out);
+            sendJson(live, obj("type", "question", "candidateId", c.id,
+                    "status", "need_confirmation", "question", dirQuestion));
+            long tRepeat = System.nanoTime();
+            sendSpeakStart(live, "question", c.id);
+            awaitTurn(live, FOLLOW_UP_QUESTION + dirQuestion,
+                    Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
+            logTiming(live, "direction_repeat_speak", tRepeat);
             sendSpeakDone(live, "question", c.id);
             return;
         }
@@ -698,14 +970,19 @@ public class OmeVisionVoiceService {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", "committed");
-        out.put("summary", "已确认：" + str(c.result.get("name")) + "，关门后会统一记入库存。");
+        out.put("summary", "已确认");
         sendFunctionOutput(live, call, out);
         sendJson(live, obj("type", "answer_ack", "candidateId", c.id, "status", "confirmed",
                 "name", str(c.result.get("name")), "count", c.result.get("count"), "unit", c.result.get("unit")));
-        sendSpeakStart(live, "ack", c.id);
-        awaitTurn(live, RESOLVE_SPOKEN_ACK, Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
-        sendSpeakDone(live, "ack", c.id);
+        if (!sendCachedAck(live, c.id, true)) {
+            sendSpeakStart(live, "ack", c.id);
+            long tAck = System.nanoTime();
+            awaitTurn(live, RESOLVE_SPOKEN_ACK, Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
+            logTiming(live, "ack_voice", tAck, "cached=false");
+            sendSpeakDone(live, "ack", c.id);
+        }
         sendJson(live, obj("type", "answer_done", "candidateId", c.id));
+        resetQwenConversation(live);
     }
 
     // ------------------------------------------------------------------
@@ -713,36 +990,86 @@ public class OmeVisionVoiceService {
     // ------------------------------------------------------------------
 
     private void connectQwen(LiveVoice live) throws Exception {
+        OmniRealtimeConversation conversation = buildQwenConversation(live);
+        synchronized (live.qwenLock) {
+            live.conversation = conversation;
+        }
+    }
+
+    private OmniRealtimeConversation buildQwenConversation(LiveVoice live) throws Exception {
         OmniRealtimeParam param = OmniRealtimeParam.builder()
                 .model(OmeVisionRecognitionService.MODEL)
                 .apikey(apiKey)
                 .url(qwenUrl)
                 .build();
-        live.conversation = new OmniRealtimeConversation(param, new VoiceCallback(live));
-        live.conversation.connect();
+        OmniRealtimeConversation conversation = new OmniRealtimeConversation(param, new VoiceCallback(live));
+        try {
+            conversation.connect();
 
-        Map<String, Object> extra = new HashMap<>();
-        extra.put("instructions", VOICE_SYSTEM_INSTRUCTIONS);
-        extra.put("tools", buildVoiceTools());
-        extra.put("temperature", 0.1);
-        extra.put("smooth_output", false);
-        live.conversation.updateSession(OmniRealtimeConfig.builder()
-                .modalities(Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT))
-                .voice("Tina")
-                .inputAudioFormat(OmniRealtimeAudioFormat.PCM_16000HZ_MONO_16BIT)
-                .outputAudioFormat(OmniRealtimeAudioFormat.PCM_24000HZ_MONO_16BIT)
-                .enableTurnDetection(false)
-                .enableInputAudioTranscription(true)
-                .parameters(extra)
-                .build());
+            Map<String, Object> extra = new HashMap<>();
+            extra.put("instructions", VOICE_SYSTEM_INSTRUCTIONS);
+            extra.put("tools", buildVoiceTools());
+            extra.put("temperature", 0.1);
+            extra.put("smooth_output", false);
+            conversation.updateSession(OmniRealtimeConfig.builder()
+                    .modalities(Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT))
+                    .voice("Tina")
+                    .inputAudioFormat(OmniRealtimeAudioFormat.PCM_16000HZ_MONO_16BIT)
+                    .outputAudioFormat(OmniRealtimeAudioFormat.PCM_24000HZ_MONO_16BIT)
+                    .enableTurnDetection(false)
+                    .enableInputAudioTranscription(true)
+                    .parameters(extra)
+                    .build());
+            return conversation;
+        } catch (Exception ex) {
+            try { conversation.close(); } catch (Exception ignored) {}
+            throw ex;
+        }
+    }
+
+    /**
+     * Start each new observation with a clean model context.  Otherwise the model
+     * remembers previously handled items/frames from the same door-open session
+     * and starts answering "没看到物品" instead of calling record_food_event.
+     * Called after a candidate is resolved/committed; the device cooldown hides
+     * most of the reconnect latency.
+     */
+    private void resetQwenConversation(LiveVoice live) {
+        synchronized (live.qwenLock) {
+            if (live.ended || live.ending) return;
+            OmniRealtimeConversation old = live.conversation;
+            try {
+                OmniRealtimeConversation fresh = buildQwenConversation(live);
+                if (live.ended || live.ending) {
+                    try { fresh.close(); } catch (Exception ignored) {}
+                    return;
+                }
+                live.conversation = fresh;
+                if (old != null) {
+                    try { old.close(); } catch (Exception ex) {
+                        log.debug("close old Qwen failed", ex);
+                    }
+                }
+                log.info("[voice.qwen][session {}] conversation reset",
+                        live.session.getSessionNo());
+            } catch (Exception ex) {
+                // Keep the previous conversation usable if the reconnect failed.
+                log.warn("[voice.qwen][session {}] reset failed: {}",
+                        live.session.getSessionNo(), rootMessage(ex));
+            }
+        }
     }
 
     private void closeQwen(LiveVoice live) {
-        if (live.conversation != null) {
-            try {
-                live.conversation.close();
-            } catch (Exception ex) {
-                log.debug("close Qwen failed", ex);
+        synchronized (live.qwenLock) {
+            OmniRealtimeConversation conversation = live.conversation;
+            live.conversation = null;
+            if (conversation != null) {
+                try {
+                    conversation.close();
+                } catch (Exception ex) {
+                    log.debug("close Qwen failed", ex);
+                }
             }
         }
     }
@@ -876,6 +1203,23 @@ public class OmeVisionVoiceService {
         } catch (Exception ignored) {}
     }
 
+    /** Soft observation outcome: ask the device to recapture while the door stays open. */
+    private void sendObserveRetry(LiveVoice live, String reason, String message) {
+        try {
+            sendJson(live, obj("type", "observe_retry", "reason", reason,
+                    "message", message == null ? "" : message));
+        } catch (Exception ignored) {}
+    }
+
+    /** Build the per-observe Qwen instruction for a known or uncertain direction. */
+    private String buildObserveTrigger(String hint, boolean directionUncertain) {
+        return directionUncertain
+                ? OmeVisionRecognitionService.UNKNOWN_DIRECTION_INSTRUCTION
+                    + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_DIRECTION_UNKNOWN
+                : OmeVisionRecognitionService.ACTION_HINT_INSTRUCTIONS.get(hint)
+                    + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_SINGLE;
+    }
+
     private void sendJson(LiveVoice live, JsonObject message) {
         synchronized (live.socket) {
             try {
@@ -940,26 +1284,67 @@ public class OmeVisionVoiceService {
     private String makeQuestion(Map<String, Object> r) {
         String action = str(r.get("action"));
         String verb = "put_in".equals(action) ? "放进" : "拿出";
+        String lead = Boolean.TRUE.equals(r.get("direction_uncertain"))
+                ? "你刚是放进冰箱还是拿出冰箱的" : "你刚" + verb + "冰箱的";
         String name = str(r.get("name"));
-        String source = str(r.get("name_source"));
         String unit = str(r.get("unit"));
         if (unit.isBlank()) unit = "份";
         String appearance = str(r.get("appearance")).trim();
-        boolean labelled = ("label_text".equals(source) || "barcode".equals(source)) && !name.isBlank();
-        if (labelled) {
+        if (Boolean.TRUE.equals(r.get("packaging_only"))) {
+            return lead + "那个" + OmeVisionRecognitionService.packagingLabel(appearance)
+                    + "里装的是什么？有几个？";
+        }
+        if (!name.isBlank()) {
             Integer count = toInt(r.get("count"));
             if (count != null && count > 0) {
-                return "你刚" + verb + "冰箱的" + name + "，数量是 " + count + " " + unit + "，对吗？";
+                return lead + name + "，数量是 " + count + " " + unit + "，对吗？";
             }
-            return "你刚" + verb + "冰箱的" + name + "，有几" + unit + "？";
+            return lead + name + "，有几" + unit + "？";
         }
         if (!appearance.isBlank()) {
-            return "你刚" + verb + "冰箱的那个" + appearance + "是什么？有几个？";
+            return lead + "那个" + appearance + "是什么？有几个？";
         }
-        return "你刚" + verb + "冰箱的那个东西是什么？有几个？";
+        return lead + "那个东西是什么？有几个？";
     }
 
     private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
+
+    private static String abbreviate(String s, int max) {
+        if (s == null) return "";
+        String x = s.replace('\n', ' ').trim();
+        return x.length() <= max ? x : x.substring(0, max) + "...";
+    }
+
+    private static String firstArg(JsonObject args, String... keys) {
+        if (args == null) return "";
+        for (String k : keys) {
+            if (args.has(k) && !args.get(k).isJsonNull()) {
+                String v = str(args.get(k)).trim();
+                if (!v.isEmpty()) return v;
+            }
+        }
+        return "";
+    }
+
+    private static String normalizeActionValue(String raw) {
+        if (raw == null) return null;
+        String x = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        while (x.length() >= 2 && ((x.startsWith("\"") && x.endsWith("\""))
+                || (x.startsWith("'") && x.endsWith("'")))) {
+            x = x.substring(1, x.length() - 1).trim();
+        }
+        if (x.isEmpty()) return null;
+        if (x.contains("不是") || x.contains("不要") || x.contains("别")) return null;
+        if (x.equals("put_in") || x.equals("put in") || x.equals("putin")
+                || x.equals("放进") || x.equals("放入") || x.equals("放进去")
+                || x.equals("放进冰箱") || x.equals("放入冰箱")
+                || x.equals("放进冰箱的") || x.equals("放进来的")) return "put_in";
+        if (x.equals("take_out") || x.equals("take out") || x.equals("takeout")
+                || x.equals("拿出") || x.equals("取出") || x.equals("拿出来")
+                || x.equals("拿出冰箱") || x.equals("取出来")
+                || x.equals("拿出冰箱的") || x.equals("拿出来的")) return "take_out";
+        return null;
+    }
 
     private static String cleanUserValue(String s) {
         if (s == null) return "";
@@ -993,6 +1378,9 @@ public class OmeVisionVoiceService {
         props.put("corrected_name", prop("string", "用户纠正后的名称；没有纠正可不填", null));
         props.put("corrected_count", prop("integer", "用户纠正后的数量；没有纠正可不填", null));
         props.put("corrected_unit", prop("string", null, null));
+        props.put("corrected_action", prop("string",
+                "用户明确说放进填 put_in；明确说拿出填 take_out；必须用英文枚举值，不要说中文；没说方向不要填",
+                List.of("put_in", "take_out")));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("type", "object");
         params.put("properties", props);
@@ -1027,6 +1415,7 @@ public class OmeVisionVoiceService {
         public final Object lock = new Object();
         public final AtomicLong nextCandidateId = new AtomicLong(1);
         public final List<Candidate> candidates = new ArrayList<>();
+        public final Object qwenLock = new Object();
         public volatile OmniRealtimeConversation conversation;
         public volatile ActiveTurn activeTurn;
         public volatile Candidate awaiting;
@@ -1053,7 +1442,8 @@ public class OmeVisionVoiceService {
         public final long id;
         public final Map<String, Object> result;
         public final String actionHint;
-        public final List<Long> frameAssetIds = new ArrayList<>();
+        public final List<Long> frameAssetIds = new CopyOnWriteArrayList<>();
+        public volatile CompletableFuture<List<Long>> frameFuture;
         public String question;
         public String state; // committed / awaiting_confirmation / confirmed / cancelled
 
