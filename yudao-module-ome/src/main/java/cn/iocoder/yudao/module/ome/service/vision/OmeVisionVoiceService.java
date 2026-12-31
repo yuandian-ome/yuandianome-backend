@@ -77,6 +77,7 @@ public class OmeVisionVoiceService {
             + "confirmed=true 表示确认或用户给出了正确名称/数量，confirmed=false 表示否认或不知道。"
             + "若有用户纠正，请填 corrected_name / corrected_count / corrected_unit，并带上 clarification_id。"
             + "只有当用户明确说出“放进”或“拿出”时才填 corrected_action（put_in/take_out）；"
+            + "corrected_action 必须是英文枚举值：放进填 put_in，拿出填 take_out，不能填中文；"
             + "用户没有明确说方向时不要猜、不要填 corrected_action。";
     private static final String RESOLVE_SPOKEN_ACK = "用户已确认后，请只用一句很短的语音告诉用户：已确认，关门后会统一记入库存。不要多问。";
     private static final String QUESTION_SPOKEN_ACK = "请用一句很短的语音向用户确认已取消这次记录。不要多问。";
@@ -91,7 +92,7 @@ public class OmeVisionVoiceService {
             用户回答确认问题时，必须调用 resolve_food_clarification，不能只用语音回复；即使打算取消也要调用并传 confirmed=false：
             - confirmed=true：用户确认，或给出了/纠正了名称、数量、单位；有纠正时填写 corrected_name / corrected_count / corrected_unit，不要编造用户没说的内容。
             - confirmed=false：用户说“不是”“不知道”“没听清”“不用记了”“算了”“别管”等且没有给出新名称；这是取消指令，不要编造 corrected_*。
-            - corrected_action（put_in/take_out）只有在用户明确说出“放进”或“拿出”时才填写；用户没明确说方向时必须留空，不要猜。用户只回答了名称/数量、没回答方向时，仍然调用 confirmed=true 并只填名称/数量，系统会继续追问方向。
+            - corrected_action 只有在用户明确说出“放进”或“拿出”时才填写；值必须是英文枚举：放进填 put_in，拿出填 take_out（不能填中文）。用户没明确说方向时必须留空，不要猜。用户只回答了名称/数量、没回答方向时，仍然调用 confirmed=true 并只填名称/数量，系统会继续追问方向。
 
             如果工具返回 needs_clarification：把返回的 question 原样问出来，继续等待用户回答同一件事；不要重新开始，也不要丢失已确认的信息。
             如果工具返回 committed：用一句很短的语音反馈，引用返回的 summary，告诉用户已确认并入库。
@@ -845,8 +846,11 @@ public class OmeVisionVoiceService {
             sendJson(live, obj("type", "answer_done", "candidateId", c.id));
             return;
         }
-        String correctedAction = str(args.get("corrected_action"));
-        if ("put_in".equals(correctedAction) || "take_out".equals(correctedAction)) {
+        String correctedActionRaw = firstArg(args, "corrected_action", "correctedAction", "action", "direction");
+        String correctedAction = normalizeActionValue(correctedActionRaw);
+        log.info("[voice.resolve][session {}] candidate={} confirmed={} args={} action={}",
+                live.session.getSessionNo(), c.id, confirmed, args, correctedAction);
+        if (correctedAction != null) {
             c.result.put("action", correctedAction);
             c.result.put("direction_uncertain", false);
         }
@@ -1225,6 +1229,36 @@ public class OmeVisionVoiceService {
 
     private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
 
+    private static String firstArg(JsonObject args, String... keys) {
+        if (args == null) return "";
+        for (String k : keys) {
+            if (args.has(k) && !args.get(k).isJsonNull()) {
+                String v = str(args.get(k)).trim();
+                if (!v.isEmpty()) return v;
+            }
+        }
+        return "";
+    }
+
+    private static String normalizeActionValue(String raw) {
+        if (raw == null) return null;
+        String x = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if (x.isEmpty()) return null;
+        if (x.equals("put_in") || x.equals("put in") || x.equals("putin")
+                || x.equals("放进") || x.equals("放入") || x.equals("放进去")
+                || x.equals("放进冰箱") || x.equals("放入冰箱")) return "put_in";
+        if (x.equals("take_out") || x.equals("take out") || x.equals("takeout")
+                || x.equals("拿出") || x.equals("取出") || x.equals("拿出来")
+                || x.equals("拿出冰箱") || x.equals("取出来")) return "take_out";
+        if (x.contains("放进") || x.contains("放入") || x.contains("放到") || x.contains("存进")) {
+            return "put_in";
+        }
+        if (x.contains("拿出") || x.contains("取出") || x.contains("拿走") || x.contains("拿了出")) {
+            return "take_out";
+        }
+        return null;
+    }
+
     private static String cleanUserValue(String s) {
         if (s == null) return "";
         String x = s.trim();
@@ -1258,7 +1292,8 @@ public class OmeVisionVoiceService {
         props.put("corrected_count", prop("integer", "用户纠正后的数量；没有纠正可不填", null));
         props.put("corrected_unit", prop("string", null, null));
         props.put("corrected_action", prop("string",
-                "仅当用户明确说出放进或拿出时填写；用户没说方向时不要填", List.of("put_in", "take_out")));
+                "用户明确说放进填 put_in；明确说拿出填 take_out；必须用英文枚举值，不要说中文；没说方向不要填",
+                List.of("put_in", "take_out")));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("type", "object");
         params.put("properties", props);
