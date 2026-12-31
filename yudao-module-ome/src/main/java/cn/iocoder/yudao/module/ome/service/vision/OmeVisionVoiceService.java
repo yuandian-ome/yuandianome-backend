@@ -487,30 +487,43 @@ public class OmeVisionVoiceService {
             live.conversation.appendAudio(Base64.getEncoder().encodeToString(new byte[32000]));
             live.conversation.appendVideo(sheet);
             live.conversation.commit();
-            ActiveTurn turn = awaitTurn(live, buildObserveTrigger(live, hint, directionUncertain),
+            ActiveTurn turn = awaitTurn(live, buildObserveTrigger(hint, directionUncertain),
                     Collections.singletonList(OmniRealtimeModality.TEXT), 75);
             logTiming(live, "round1_recognize", tQwen);
 
             JsonObject recordCall = findCall(turn, "record_food_event");
             if (recordCall == null) {
+                log.info("[voice.nocall][session {}] text={}", live.session.getSessionNo(),
+                        abbreviate(turn.text.toString(), 300));
                 logTiming(live, "observe_retry", tObserve, "reason=no_food detail=no_tool_call");
                 sendObserveRetry(live, "no_food", "没看清物品，请把物品对着镜头再试一次");
                 return;
             }
             JsonObject args = parseArgs(recordCall);
+            log.info("[voice.tool][session {}] record_food_event args={}",
+                    live.session.getSessionNo(), args);
             Map<String, Object> result = recognitionService.normalizeToolResult(args, hint);
             String status = str(result.get("status"));
-            if (directionUncertain && "error".equals(status)) {
-                logTiming(live, "observe_retry", tObserve, "reason=no_food detail=invalid_action");
-                sendObserveRetry(live, "no_food", "没看清物品，请把物品对着镜头再试一次");
-                return;
-            }
-            if (directionUncertain && ("committed".equals(status) || "need_confirmation".equals(status))) {
-                result.put("direction_uncertain", true);
-                result.put("action", "unknown");
-                result.put("status", "need_confirmation");
-                result.put("verified", false);
-                status = "need_confirmation";
+            if (directionUncertain) {
+                if ("error".equals(status)) {
+                    logTiming(live, "observe_retry", tObserve, "reason=no_food detail=invalid_action");
+                    sendObserveRetry(live, "no_food", "没看清物品，请把物品对着镜头再试一次");
+                    return;
+                }
+                String modelAction = str(result.get("action"));
+                if ("put_in".equals(modelAction) || "take_out".equals(modelAction)) {
+                    // Program couldn't judge horizontal movement; accept Qwen's temporal judgement.
+                    result.put("direction_uncertain", false);
+                    result.put("direction_source", "qwen_visual");
+                    logTiming(live, "direction_qwen", tObserve, "action=" + modelAction);
+                } else if ("committed".equals(status) || "need_confirmation".equals(status)) {
+                    result.put("direction_uncertain", true);
+                    result.put("direction_source", "unknown");
+                    result.put("action", "unknown");
+                    result.put("status", "need_confirmation");
+                    result.put("verified", false);
+                    status = "need_confirmation";
+                }
             }
             if (!"committed".equals(status) && !"need_confirmation".equals(status)) {
                 sendFunctionOutput(live, recordCall, result);
@@ -819,6 +832,8 @@ public class OmeVisionVoiceService {
         logTiming(live, "round3_resolve", tResolve);
         JsonObject call = findCall(turn, "resolve_food_clarification");
         if (call == null) {
+            log.info("[voice.nocall][session {}] resolve text={}", live.session.getSessionNo(),
+                    abbreviate(turn.text.toString(), 300));
             sendError(live, "Qwen 没有调用 resolve_food_clarification");
             return;
         }
@@ -1111,35 +1126,12 @@ public class OmeVisionVoiceService {
      * device keeps observing; tell Qwen what was already handled in this session so
      * the same item/action isn't recorded twice.
      */
-    private String buildObserveTrigger(LiveVoice live, String hint, boolean directionUncertain) {
-        String base = directionUncertain
+    private String buildObserveTrigger(String hint, boolean directionUncertain) {
+        return directionUncertain
                 ? OmeVisionRecognitionService.UNKNOWN_DIRECTION_INSTRUCTION
                     + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_DIRECTION_UNKNOWN
                 : OmeVisionRecognitionService.ACTION_HINT_INSTRUCTIONS.get(hint)
                     + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_SINGLE;
-        List<String> handled = new ArrayList<>();
-        synchronized (live.lock) {
-            for (Candidate c : live.candidates) {
-                if ("cancelled".equals(c.state)) continue;
-                String action = "put_in".equals(str(c.result.get("action"))) ? "放入" : "拿出";
-                String name = str(c.result.get("name"));
-                Object count = c.result.get("count");
-                String unit = str(c.result.get("unit"));
-                String state = ("committed".equals(c.state) || "confirmed".equals(c.state))
-                        ? "已确认" : "待确认";
-                handled.add(action + " " + (name.isBlank() ? "未命名物品" : name)
-                        + (count == null ? "" : " ×" + count) + unit + "（" + state + "）");
-            }
-        }
-        if (!handled.isEmpty()) {
-            base += "\n【本次开门已处理】" + String.join("；", handled)
-                    + "。请只根据当前这张拼图判断：只要画面里出现物品或物品进出动作"
-                    + "（哪怕只拍到一部分、模糊或拿不准名称），都必须照常调用 record_food_event"
-                    + "（名称不确定时 certain=false、name 留空、name_source=unknown，"
-                    + "并在 appearance 里描述看到的样子）；只有拼图确实与已处理画面完全相同、"
-                    + "没有任何新的物品或动作时，才不调用并简短回答没看到新物品。";
-        }
-        return base;
     }
 
     private void sendJson(LiveVoice live, JsonObject message) {
@@ -1228,6 +1220,12 @@ public class OmeVisionVoiceService {
     }
 
     private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
+
+    private static String abbreviate(String s, int max) {
+        if (s == null) return "";
+        String x = s.replace('\n', ' ').trim();
+        return x.length() <= max ? x : x.substring(0, max) + "...";
+    }
 
     private static String firstArg(JsonObject args, String... keys) {
         if (args == null) return "";
