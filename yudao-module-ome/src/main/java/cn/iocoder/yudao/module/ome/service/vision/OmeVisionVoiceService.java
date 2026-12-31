@@ -1243,19 +1243,20 @@ public class OmeVisionVoiceService {
     private static String normalizeActionValue(String raw) {
         if (raw == null) return null;
         String x = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        while (x.length() >= 2 && ((x.startsWith("\"") && x.endsWith("\""))
+                || (x.startsWith("'") && x.endsWith("'")))) {
+            x = x.substring(1, x.length() - 1).trim();
+        }
         if (x.isEmpty()) return null;
+        if (x.contains("不是") || x.contains("不要") || x.contains("别")) return null;
         if (x.equals("put_in") || x.equals("put in") || x.equals("putin")
                 || x.equals("放进") || x.equals("放入") || x.equals("放进去")
-                || x.equals("放进冰箱") || x.equals("放入冰箱")) return "put_in";
+                || x.equals("放进冰箱") || x.equals("放入冰箱")
+                || x.equals("放进冰箱的") || x.equals("放进来的")) return "put_in";
         if (x.equals("take_out") || x.equals("take out") || x.equals("takeout")
                 || x.equals("拿出") || x.equals("取出") || x.equals("拿出来")
-                || x.equals("拿出冰箱") || x.equals("取出来")) return "take_out";
-        if (x.contains("放进") || x.contains("放入") || x.contains("放到") || x.contains("存进")) {
-            return "put_in";
-        }
-        if (x.contains("拿出") || x.contains("取出") || x.contains("拿走") || x.contains("拿了出")) {
-            return "take_out";
-        }
+                || x.equals("拿出冰箱") || x.equals("取出来")
+                || x.equals("拿出冰箱的") || x.equals("拿出来的")) return "take_out";
         return null;
     }
 
