@@ -60,7 +60,7 @@ public class OmeVisionRecognitionService {
 
     public static final String SYSTEM_INSTRUCTIONS = """
             你是家庭冰箱管家演示助手。
-            动作方向通常由程序按水平移动判定：从左往右 = put_in（放入），从右往左 = take_out（拿出）。程序会在 [观察触发] 里给出 action_hint；有 action_hint 时你调用 record_food_event 的 action 必须和它一致，不要自己判断方向。如果触发明确说明“方向无法判定”，则根据拼图里手/物品的移动趋势或进出动作自行推断 put_in 或 take_out，拿不准时填 put_in 并在 note 注明方向未确定。
+            动作方向由程序按水平移动判定：从左往右 = put_in（放入），从右往左 = take_out（拿出）。程序会在 [观察触发] 里给出 action_hint；有 action_hint 时你调用 record_food_event 的 action 必须和它一致，不要自己判断方向。如果触发明确说明“方向无法判定”，action 必须填 unknown，绝对不要猜测或默认填 put_in/take_out；系统会另外追问用户是放进还是拿出。
             程序会把一次动作的 5 张连续帧拼成一张拼图发给你（编号 1–5：上排从左到右 1–3，下排从左到右 4–5，按时间顺序），并通过 action_hint 给出方向。请从拼图中找看得最清楚的一帧，识别物品并调用 record_food_event；不能因为认不出名称就跳过调用。看不清名称或数量时把 certain 设 false。只有所有帧都完全空白、或彻底看不出任何物品时，才简短回答“没看到物品进出”。
             name 统一填通用品类名（例如“矿泉水”“纯净水”“牛奶”“酸奶”“鸡蛋”“苹果”），不要填品牌名（如“农夫山泉”“怡宝”）；不要根据瓶身颜色猜品牌或品类。品牌文字确实清晰时最多写在 note 或 appearance 里，看不清就不要写，更不要编造品牌。
             只有画面能清楚看到包装文字/条码或清晰的通用品类信息，并且通用品类和数量都明确时，certain 才能是 true，name_source 必须是 label_text 或 barcode。只凭外形、颜色猜测品类、或名称/数量不清时必须 certain=false，而且 name 留空，name_source 填 unknown，只在 appearance 描述看到的形状和颜色，不要先猜一个食品名。
@@ -72,10 +72,10 @@ public class OmeVisionRecognitionService {
             [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
 
     public static final String UNKNOWN_DIRECTION_INSTRUCTION =
-            "【方向判定】本次程序无法从左右移动判断是放入还是拿出。请根据拼图中手/物品的移动趋势或进出冰箱动作，自行推断 action（put_in=放入，take_out=拿出）；拿不准时 action 填 put_in 并在 note 注明“方向未确定”。";
+            "【方向判定】本次程序无法判断是放入还是拿出。action 必须填 unknown，不要自行猜测 put_in/take_out，也不要把方向未确定写成 put_in；系统会在确认问题里追问用户方向。";
 
     public static final String TRIGGER_INSTRUCTION_DIRECTION_UNKNOWN = """
-            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序检测到明显画面变化，但无法判断方向。请根据画面推断 action，并挑选标签、外形最清楚的帧，识别物品名称和数量，调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
+            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序检测到明显画面变化，但无法判断方向；动作方向由用户稍后确认。请挑选标签、外形最清楚的帧，识别物品名称和数量，调用 record_food_event，并把 action 填为 unknown。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
 
     public static final String PHONE_RECOGNITION_INSTRUCTIONS = """
             你是家庭食材识别助手。用户用手机拍摄了一段短视频，程序从视频中均匀抽取最多 5 帧，按时间顺序拼成一张编号 1–5 的拼图（上排从左到右 1–3，下排从左到右 4–5）。
@@ -896,7 +896,8 @@ public class OmeVisionRecognitionService {
     public Map<String, Object> normalizeToolResult(JsonObject args, String forcedAction) {
         String action = ("put_in".equals(forcedAction) || "take_out".equals(forcedAction))
                 ? forcedAction : str(args.get("action"));
-        if (!"put_in".equals(action) && !"take_out".equals(action)) {
+        boolean directionUnknown = forcedAction == null && "unknown".equals(action);
+        if (!"put_in".equals(action) && !"take_out".equals(action) && !directionUnknown) {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("status", "error");
             out.put("message", "action 必须是 put_in 或 take_out");
@@ -925,7 +926,7 @@ public class OmeVisionRecognitionService {
         }
         boolean verified = certain && !name.isEmpty()
                 && ("label_text".equals(nameSource) || "barcode".equals(nameSource))
-                && count != null && count > 0;
+                && count != null && count > 0 && !directionUnknown;
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", verified ? "committed" : "need_confirmation");
         out.put("action", action);
@@ -960,7 +961,8 @@ public class OmeVisionRecognitionService {
 
     public static List<Map<String, Object>> buildTools() {
         Map<String, Object> props = new LinkedHashMap<>();
-        props.put("action", prop("string", null, List.of("put_in", "take_out")));
+        props.put("action", prop("string", "方向明确时填 put_in/take_out；方向无法判定时填 unknown",
+                List.of("put_in", "take_out", "unknown")));
         props.put("name", prop("string", "通用品类名（如矿泉水、牛奶、鸡蛋），不要填品牌名；说不准时留空", null));
         props.put("count", prop("integer", null, null));
         props.put("unit", prop("string", null, null));

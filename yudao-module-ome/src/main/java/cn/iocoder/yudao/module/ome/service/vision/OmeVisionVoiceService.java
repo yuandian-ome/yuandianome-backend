@@ -76,7 +76,8 @@ public class OmeVisionVoiceService {
     private static final String ANSWER_INSTRUCTION = "用户已回答刚确认的问题。必须调用 resolve_food_clarification 工具，不能只用语音回复；"
             + "confirmed=true 表示确认或用户给出了正确名称/数量，confirmed=false 表示否认或不知道。"
             + "若有用户纠正，请填 corrected_name / corrected_count / corrected_unit，并带上 clarification_id。"
-            + "如果用户回答里说明了是放进还是拿出（或问题问了这个），请填 corrected_action 为 put_in 或 take_out。";
+            + "只有当用户明确说出“放进”或“拿出”时才填 corrected_action（put_in/take_out）；"
+            + "用户没有明确说方向时不要猜、不要填 corrected_action。";
     private static final String RESOLVE_SPOKEN_ACK = "用户已确认后，请只用一句很短的语音告诉用户：已确认，关门后会统一记入库存。不要多问。";
     private static final String QUESTION_SPOKEN_ACK = "请用一句很短的语音向用户确认已取消这次记录。不要多问。";
 
@@ -90,7 +91,7 @@ public class OmeVisionVoiceService {
             - 用户说“不是”“不知道”“没听清”“不用记了”“算了”“别管”等且没有给出新名称时，confirmed=false，不要编造 corrected_*；这是结束指令，工具会取消。
             如果工具返回 needs_clarification：把返回的 question 原样问出来，然后继续等用户回答同一件事；不要重新开始，也不要忘记已有信息。
             如果工具返回 committed：用一句很短的语音反馈，引用返回的 summary，告诉用户已确认并入库。
-            如果确认问题里问了“放进还是拿出”，用户回答中说明了方向，也必须调用 resolve_food_clarification 并填 corrected_action（put_in/take_out）。
+            如果确认问题里问了“放进还是拿出”，只有在用户明确说出方向时才填 corrected_action（put_in/take_out）；用户没明确说方向时不要猜，留空即可，系统会继续追问方向。
             """;
 
     @Value("${DASHSCOPE_API_KEY:}")
@@ -501,6 +502,10 @@ public class OmeVisionVoiceService {
             }
             if (directionUncertain && ("committed".equals(status) || "need_confirmation".equals(status))) {
                 result.put("direction_uncertain", true);
+                result.put("action", "unknown");
+                result.put("status", "need_confirmation");
+                result.put("verified", false);
+                status = "need_confirmation";
             }
             if (!"committed".equals(status) && !"need_confirmation".equals(status)) {
                 sendFunctionOutput(live, recordCall, result);
@@ -873,6 +878,26 @@ public class OmeVisionVoiceService {
             sendSpeakDone(live, "question", c.id);
             return;
         }
+        if (Boolean.TRUE.equals(c.result.get("direction_uncertain"))) {
+            String name = str(c.result.get("name"));
+            String dirQuestion = name.isBlank()
+                    ? "你刚是放进冰箱还是拿出冰箱？"
+                    : "你刚" + name + "是放进冰箱还是拿出冰箱？";
+            c.question = dirQuestion;
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("status", "needs_clarification");
+            out.put("question", dirQuestion);
+            sendFunctionOutput(live, call, out);
+            sendJson(live, obj("type", "question", "candidateId", c.id,
+                    "status", "need_confirmation", "question", dirQuestion));
+            long tRepeat = System.nanoTime();
+            sendSpeakStart(live, "question", c.id);
+            awaitTurn(live, FOLLOW_UP_QUESTION + dirQuestion,
+                    Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
+            logTiming(live, "direction_repeat_speak", tRepeat);
+            sendSpeakDone(live, "question", c.id);
+            return;
+        }
         synchronized (live.lock) {
             c.state = "confirmed";
             c.result.put("status", "committed");
@@ -1174,7 +1199,7 @@ public class OmeVisionVoiceService {
         String action = str(r.get("action"));
         String verb = "put_in".equals(action) ? "放进" : "拿出";
         String lead = Boolean.TRUE.equals(r.get("direction_uncertain"))
-                ? "你刚放进还是拿出冰箱的" : "你刚" + verb + "冰箱的";
+                ? "你刚是放进冰箱还是拿出冰箱的" : "你刚" + verb + "冰箱的";
         String name = str(r.get("name"));
         String source = str(r.get("name_source"));
         String unit = str(r.get("unit"));
@@ -1228,7 +1253,8 @@ public class OmeVisionVoiceService {
         props.put("corrected_name", prop("string", "用户纠正后的名称；没有纠正可不填", null));
         props.put("corrected_count", prop("integer", "用户纠正后的数量；没有纠正可不填", null));
         props.put("corrected_unit", prop("string", null, null));
-        props.put("corrected_action", prop("string", "用户回答中说明了放进/拿出时填写", List.of("put_in", "take_out")));
+        props.put("corrected_action", prop("string",
+                "仅当用户明确说出放进或拿出时填写；用户没说方向时不要填", List.of("put_in", "take_out")));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("type", "object");
         params.put("properties", props);
