@@ -1251,12 +1251,10 @@ public class OmeVisionVoiceService {
         String lead = Boolean.TRUE.equals(r.get("direction_uncertain"))
                 ? "你刚是放进冰箱还是拿出冰箱的" : "你刚" + verb + "冰箱的";
         String name = str(r.get("name"));
-        String source = str(r.get("name_source"));
         String unit = str(r.get("unit"));
         if (unit.isBlank()) unit = "份";
         String appearance = str(r.get("appearance")).trim();
-        boolean labelled = ("label_text".equals(source) || "barcode".equals(source)) && !name.isBlank();
-        if (labelled) {
+        if (!name.isBlank()) {
             Integer count = toInt(r.get("count"));
             if (count != null && count > 0) {
                 return lead + name + "，数量是 " + count + " " + unit + "，对吗？";
