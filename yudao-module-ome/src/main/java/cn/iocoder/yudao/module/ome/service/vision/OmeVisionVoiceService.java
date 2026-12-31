@@ -469,8 +469,8 @@ public class OmeVisionVoiceService {
             live.conversation.appendAudio(Base64.getEncoder().encodeToString(new byte[32000]));
             live.conversation.appendVideo(sheet);
             live.conversation.commit();
-            ActiveTurn turn = awaitTurn(live, OmeVisionRecognitionService.ACTION_HINT_INSTRUCTIONS.get(hint)
-                    + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_SINGLE, Collections.singletonList(OmniRealtimeModality.TEXT), 75);
+            ActiveTurn turn = awaitTurn(live, buildObserveTrigger(live, hint),
+                    Collections.singletonList(OmniRealtimeModality.TEXT), 75);
             logTiming(live, "round1_recognize", tQwen);
 
             JsonObject recordCall = findCall(turn, "record_food_event");
@@ -1046,6 +1046,37 @@ public class OmeVisionVoiceService {
             sendJson(live, obj("type", "observe_retry", "reason", reason,
                     "message", message == null ? "" : message));
         } catch (Exception ignored) {}
+    }
+
+    /**
+     * Build the per-observe Qwen instruction. While the fridge door stays open the
+     * device keeps observing; tell Qwen what was already handled in this session so
+     * the same item/action isn't recorded twice.
+     */
+    private String buildObserveTrigger(LiveVoice live, String hint) {
+        String base = OmeVisionRecognitionService.ACTION_HINT_INSTRUCTIONS.get(hint)
+                + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_SINGLE;
+        List<String> handled = new ArrayList<>();
+        synchronized (live.lock) {
+            for (Candidate c : live.candidates) {
+                if ("cancelled".equals(c.state)) continue;
+                String action = "put_in".equals(str(c.result.get("action"))) ? "放入" : "拿出";
+                String name = str(c.result.get("name"));
+                Object count = c.result.get("count");
+                String unit = str(c.result.get("unit"));
+                String state = ("committed".equals(c.state) || "confirmed".equals(c.state))
+                        ? "已确认" : "待确认";
+                handled.add(action + " " + (name.isBlank() ? "未命名物品" : name)
+                        + (count == null ? "" : " ×" + count) + unit + "（" + state + "）");
+            }
+        }
+        if (!handled.isEmpty()) {
+            base += "\n【本次开门已处理】" + String.join("；", handled)
+                    + "。如果这张拼图只是上述同一次动作/同一物品的重复画面，没有新的物品进入或拿出，"
+                    + "不要再次调用 record_food_event，直接简短回答没看到新物品；"
+                    + "只有出现新的物品或新的进出动作时才调用 record_food_event。";
+        }
+        return base;
     }
 
     private void sendJson(LiveVoice live, JsonObject message) {

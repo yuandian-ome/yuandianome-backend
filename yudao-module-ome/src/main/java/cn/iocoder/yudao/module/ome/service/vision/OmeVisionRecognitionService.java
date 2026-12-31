@@ -61,17 +61,17 @@ public class OmeVisionRecognitionService {
     public static final String SYSTEM_INSTRUCTIONS = """
             你是家庭冰箱管家演示助手。
             动作方向由程序按水平移动判定：从左往右 = put_in（放入），从右往左 = take_out（拿出）。程序会在 [观察触发] 里给出 action_hint；你调用 record_food_event 时 action 必须和 action_hint 一致，不要自己判断方向。
-            程序会把一次动作的 5 张连续帧拼成一张横向拼图发给你（从左到右按时间顺序，编号 1–5），并通过 action_hint 给出方向。请从拼图中找看得最清楚的一帧，识别物品并调用 record_food_event；不能因为认不出名称就跳过调用。看不清名称或数量时把 certain 设 false。只有所有帧都完全空白、或彻底看不出任何物品时，才简短回答“没看到物品进出”。
+            程序会把一次动作的 5 张连续帧拼成一张拼图发给你（编号 1–5：上排从左到右 1–3，下排从左到右 4–5，按时间顺序），并通过 action_hint 给出方向。请从拼图中找看得最清楚的一帧，识别物品并调用 record_food_event；不能因为认不出名称就跳过调用。看不清名称或数量时把 certain 设 false。只有所有帧都完全空白、或彻底看不出任何物品时，才简短回答“没看到物品进出”。
             只有画面能清楚看到包装文字或条码，并且名称、数量都明确时，certain 才能是 true，name_source 必须是 label_text 或 barcode。只凭外形猜、名称/数量不清时必须 certain=false，而且 name 留空，name_source 填 unknown，只在 appearance 描述看到的形状和颜色，不要先猜一个食品名。
             完全叫不出名字也照样必须调用 record_food_event（name 留空即可）；不要把“不知道它是什么”当成“没看到物品”。
             不要根据更早的库存、对话历史或物品是否曾经出现过来推断本次动作。
             调用 record_food_event 后只回报工具结果，不另加猜测。""";
 
     public static final String TRIGGER_INSTRUCTION_SINGLE = """
-            [动作拼图] 这是一张拼图：从左到右按时间顺序，编号 1–5，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
+            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
 
     public static final String PHONE_RECOGNITION_INSTRUCTIONS = """
-            你是家庭食材识别助手。用户用手机拍摄了一段短视频，程序从视频中均匀抽取最多 5 帧，从左到右按时间顺序拼成一张横向拼图（编号 1–5）。
+            你是家庭食材识别助手。用户用手机拍摄了一段短视频，程序从视频中均匀抽取最多 5 帧，按时间顺序拼成一张编号 1–5 的拼图（上排从左到右 1–3，下排从左到右 4–5）。
             请识别拼图中看到的主要食材或食品，并调用 record_phone_recognition 工具返回结果：
             - items：识别到的食材列表，每项为字符串，有明确数量时写成如“鸡蛋 2个”“牛奶 1盒”，多项分别列出；
             - summary：用一句简洁自然的中文总结看到的食材，例如“识别到鸡蛋 2 个、牛奶 1 盒”；
@@ -579,9 +579,13 @@ public class OmeVisionRecognitionService {
     }
 
     public String makeContactSheetDecoded(List<BufferedImage> frames) throws Exception {
-        final int tw = 256, th = 144, top = 24;
+        // 3x2 grid at 384x288 per tile keeps packaging text readable while
+        // preserving numbered temporal order (top row 1-3, bottom row 4-5).
+        final int tw = 384, th = 288, top = 24, colsMax = 3;
         int n = Math.min(5, frames.size());
-        BufferedImage sheet = new BufferedImage(tw * n, th + top, BufferedImage.TYPE_INT_RGB);
+        int cols = Math.min(colsMax, Math.max(1, n));
+        int rows = Math.max(1, (n + colsMax - 1) / colsMax);
+        BufferedImage sheet = new BufferedImage(tw * cols, (th + top) * rows, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = sheet.createGraphics();
         try {
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
@@ -593,11 +597,14 @@ public class OmeVisionRecognitionService {
                 double scale = Math.min((tw - 4.0) / im.getWidth(), (th - 4.0) / im.getHeight());
                 int nw = Math.max(1, (int) Math.round(im.getWidth() * scale));
                 int nh = Math.max(1, (int) Math.round(im.getHeight() * scale));
-                int x = i * tw + (tw - nw) / 2;
-                int y = top + (th - nh) / 2;
+                int col = i % colsMax;
+                int row = i / colsMax;
+                int cellY = row * (th + top);
+                int x = col * tw + (tw - nw) / 2;
+                int y = cellY + top + (th - nh) / 2;
                 g.drawImage(im, x, y, nw, nh, null);
                 g.setColor(new Color(245, 247, 245));
-                g.drawString(String.valueOf(i + 1), i * tw + 8, 17);
+                g.drawString(String.valueOf(i + 1), col * tw + 8, cellY + 17);
             }
         } finally {
             g.dispose();
@@ -606,7 +613,7 @@ public class OmeVisionRecognitionService {
         ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
         ImageWriteParam param = writer.getDefaultWriteParam();
         param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-        param.setCompressionQuality(0.88f);
+        param.setCompressionQuality(0.90f);
         try (ImageOutputStream ios = ImageIO.createImageOutputStream(out)) {
             writer.setOutput(ios);
             writer.write(null, new IIOImage(sheet, null, null), param);
