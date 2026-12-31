@@ -559,6 +559,7 @@ public class OmeVisionVoiceService {
                 sendFunctionOutput(live, recordCall, result);
                 sendCandidate(live, c);
                 logTiming(live, "observe_total", tObserve, "status=committed");
+                resetQwenConversation(live);
                 return;
             }
 
@@ -865,6 +866,7 @@ public class OmeVisionVoiceService {
                 sendSpeakDone(live, "ack", c.id);
             }
             sendJson(live, obj("type", "answer_done", "candidateId", c.id));
+            resetQwenConversation(live);
             return;
         }
         String correctedActionRaw = firstArg(args, "corrected_action", "correctedAction", "action", "direction");
@@ -949,6 +951,7 @@ public class OmeVisionVoiceService {
             sendSpeakDone(live, "ack", c.id);
         }
         sendJson(live, obj("type", "answer_done", "candidateId", c.id));
+        resetQwenConversation(live);
     }
 
     // ------------------------------------------------------------------
@@ -956,20 +959,27 @@ public class OmeVisionVoiceService {
     // ------------------------------------------------------------------
 
     private void connectQwen(LiveVoice live) throws Exception {
+        OmniRealtimeConversation conversation = buildQwenConversation(live);
+        synchronized (live.qwenLock) {
+            live.conversation = conversation;
+        }
+    }
+
+    private OmniRealtimeConversation buildQwenConversation(LiveVoice live) throws Exception {
         OmniRealtimeParam param = OmniRealtimeParam.builder()
                 .model(OmeVisionRecognitionService.MODEL)
                 .apikey(apiKey)
                 .url(qwenUrl)
                 .build();
-        live.conversation = new OmniRealtimeConversation(param, new VoiceCallback(live));
-        live.conversation.connect();
+        OmniRealtimeConversation conversation = new OmniRealtimeConversation(param, new VoiceCallback(live));
+        conversation.connect();
 
         Map<String, Object> extra = new HashMap<>();
         extra.put("instructions", VOICE_SYSTEM_INSTRUCTIONS);
         extra.put("tools", buildVoiceTools());
         extra.put("temperature", 0.1);
         extra.put("smooth_output", false);
-        live.conversation.updateSession(OmniRealtimeConfig.builder()
+        conversation.updateSession(OmniRealtimeConfig.builder()
                 .modalities(Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT))
                 .voice("Tina")
                 .inputAudioFormat(OmniRealtimeAudioFormat.PCM_16000HZ_MONO_16BIT)
@@ -978,14 +988,48 @@ public class OmeVisionVoiceService {
                 .enableInputAudioTranscription(true)
                 .parameters(extra)
                 .build());
+        return conversation;
+    }
+
+    /**
+     * Start each new observation with a clean model context.  Otherwise the model
+     * remembers previously handled items/frames from the same door-open session
+     * and starts answering "没看到物品" instead of calling record_food_event.
+     * Called after a candidate is resolved/committed; the device cooldown hides
+     * most of the reconnect latency.
+     */
+    private void resetQwenConversation(LiveVoice live) {
+        synchronized (live.qwenLock) {
+            if (live.ended || live.ending) return;
+            OmniRealtimeConversation old = live.conversation;
+            live.conversation = null;
+            if (old != null) {
+                try { old.close(); } catch (Exception ex) {
+                    log.debug("close old Qwen failed", ex);
+                }
+            }
+            if (live.ended || live.ending) return;
+            try {
+                live.conversation = buildQwenConversation(live);
+                log.info("[voice.qwen][session {}] conversation reset",
+                        live.session.getSessionNo());
+            } catch (Exception ex) {
+                log.warn("[voice.qwen][session {}] reset failed: {}",
+                        live.session.getSessionNo(), rootMessage(ex));
+            }
+        }
     }
 
     private void closeQwen(LiveVoice live) {
-        if (live.conversation != null) {
-            try {
-                live.conversation.close();
-            } catch (Exception ex) {
-                log.debug("close Qwen failed", ex);
+        synchronized (live.qwenLock) {
+            OmniRealtimeConversation conversation = live.conversation;
+            live.conversation = null;
+            if (conversation != null) {
+                try {
+                    conversation.close();
+                } catch (Exception ex) {
+                    log.debug("close Qwen failed", ex);
+                }
             }
         }
     }
@@ -1333,6 +1377,7 @@ public class OmeVisionVoiceService {
         public final Object lock = new Object();
         public final AtomicLong nextCandidateId = new AtomicLong(1);
         public final List<Candidate> candidates = new ArrayList<>();
+        public final Object qwenLock = new Object();
         public volatile OmniRealtimeConversation conversation;
         public volatile ActiveTurn activeTurn;
         public volatile Candidate awaiting;
