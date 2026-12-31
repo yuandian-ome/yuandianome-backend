@@ -79,7 +79,7 @@ public class OmeVisionVoiceService {
             + "只有当用户明确说出“放进”或“拿出”时才填 corrected_action（put_in/take_out）；"
             + "corrected_action 必须是英文枚举值：放进填 put_in，拿出填 take_out，不能填中文；"
             + "用户没有明确说方向时不要猜、不要填 corrected_action。";
-    private static final String RESOLVE_SPOKEN_ACK = "用户已确认后，请只用一句很短的语音告诉用户：已确认，关门后会统一记入库存。不要多问。";
+    private static final String RESOLVE_SPOKEN_ACK = "用户已确认后，请只说出“已确认”三个字，不要补充其他话。";
     private static final String QUESTION_SPOKEN_ACK = "请用一句很短的语音向用户确认已取消这次记录。不要多问。";
 
     private static final String VOICE_SYSTEM_INSTRUCTIONS = OmeVisionRecognitionService.SYSTEM_INSTRUCTIONS + """
@@ -95,7 +95,7 @@ public class OmeVisionVoiceService {
             - corrected_action 只有在用户明确说出“放进”或“拿出”时才填写；值必须是英文枚举：放进填 put_in，拿出填 take_out（不能填中文）。用户没明确说方向时必须留空，不要猜。用户只回答了名称/数量、没回答方向时，仍然调用 confirmed=true 并只填名称/数量，系统会继续追问方向。
 
             如果工具返回 needs_clarification：把返回的 question 原样问出来，继续等待用户回答同一件事；不要重新开始，也不要丢失已确认的信息。
-            如果工具返回 committed：用一句很短的语音反馈，引用返回的 summary，告诉用户已确认并入库。
+            如果工具返回 committed：只说出“已确认”，不要补充其他话。
             除非工具要求，不要闲聊、解释流程或补充猜测。
             """;
 
@@ -512,15 +512,9 @@ public class OmeVisionVoiceService {
                 }
                 String modelAction = str(result.get("action"));
                 if ("put_in".equals(modelAction) || "take_out".equals(modelAction)) {
-                    // Program couldn't judge horizontal movement; accept Qwen's temporal judgement
-                    // but keep the candidate in confirmation so the user can catch a wrong guess.
+                    // Program couldn't judge horizontal movement; accept Qwen's temporal judgement.
                     result.put("direction_uncertain", false);
                     result.put("direction_source", "qwen_visual");
-                    if ("committed".equals(status)) {
-                        result.put("status", "need_confirmation");
-                        result.put("verified", false);
-                        status = "need_confirmation";
-                    }
                     logTiming(live, "direction_qwen", tObserve, "action=" + modelAction);
                 } else if ("committed".equals(status) || "need_confirmation".equals(status)) {
                     result.put("direction_uncertain", true);
@@ -939,7 +933,7 @@ public class OmeVisionVoiceService {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", "committed");
-        out.put("summary", "已确认：" + str(c.result.get("name")) + "，关门后会统一记入库存。");
+        out.put("summary", "已确认");
         sendFunctionOutput(live, call, out);
         sendJson(live, obj("type", "answer_ack", "candidateId", c.id, "status", "confirmed",
                 "name", str(c.result.get("name")), "count", c.result.get("count"), "unit", c.result.get("unit")));

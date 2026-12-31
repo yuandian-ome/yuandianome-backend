@@ -77,7 +77,7 @@ public class OmeVisionRecognitionService {
             - name 填最可能的通用品类名（例如：矿泉水、纯净水、牛奶、酸奶、鸡蛋、苹果），也可以根据清晰外形判断（如透明袋里的鸡蛋）；拿不准就留空。不要填品牌名（如农夫山泉、怡宝），也不要只根据瓶身颜色猜品牌或品类。
             - 品牌文字确实清晰时最多写在 appearance 或 note 里；看不清就不要写，禁止编造品牌。
             - name_source：看到包装文字/条码时填 label_text 或 barcode；凭外形判断品类时填 appearance_guess；完全看不出时填 unknown 且 name 留空。
-            - 只有画面清晰、通用品类和数量都明确，并且 name_source 是 label_text 或 barcode 时，certain 才能为 true。凭外形判断、或名称/数量拿不准时，certain 必须为 false（name/count 仍可作为待确认的猜测填写，系统会向用户确认而不会直接入库），并在 appearance 描述形状、颜色和包装。
+            - 只要你能确定通用品类和数量（无论是通过标签/条码，还是清晰的外形、包装，例如透明袋里的鸡蛋、橙色瓶盖白瓶身的牛奶），certain 就填 true，系统会静默记入库存，不再向用户追问；只有确实拿不准品类或数量时才填 certain=false（此时 name/count 可作为待确认的猜测，系统会向用户确认），并在 appearance 描述形状、颜色和包装。
             - count 填画面中实际可见的同类物品数量；看不清数量就留空并设 certain=false，不要默认填 1。
             - 完全叫不出名字时也必须调用 record_food_event（name 留空即可），不能把“不知道是什么”当成“没看到物品”；只有拼图完全空白或彻底无法辨认时，才不调用工具并简短回答“没看到物品进出”。
             - 不要根据更早的库存、历史对话或物品是否曾经出现过来推断本次动作。
@@ -86,13 +86,13 @@ public class OmeVisionRecognitionService {
             收到 [观察触发] 后按上述规则调用 record_food_event；调用后只回报工具结果，不另加猜测。""";
 
     public static final String TRIGGER_INSTRUCTION_SINGLE = """
-            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。如果只能凭外形判断，certain 设 false、name_source 填 appearance_guess，name 填猜测的通用品类名（拿不准可留空、name_source 填 unknown），但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
+            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。能确定通用品类和数量时 certain 填 true；只能凭外形判断时 name_source 填 appearance_guess，拿不准才 certain=false（name 填猜测的通用品类名，实在看不出可留空、name_source 填 unknown），但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
 
     public static final String UNKNOWN_DIRECTION_INSTRUCTION =
             "【方向判定】本次程序无法判断左右移动方向。请根据 5 帧的时间顺序判断放进还是拿出：物品从门外进入并被放下/留在冰箱内=put_in（放入）；物品从冰箱内被拿出并随离开画面=take_out（拿出）；确实看不出时才填 unknown，禁止默认填 put_in；系统会在确认问题里追问用户方向。";
 
     public static final String TRIGGER_INSTRUCTION_DIRECTION_UNKNOWN = """
-            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序检测到明显画面变化，但无法按左右移动判断方向。请根据 5 帧的先后顺序判断：能明确看出放进或拿出时，action 填 put_in 或 take_out；确实看不出时才填 unknown。然后挑选标签、外形最清楚的帧，识别物品名称和数量，调用 record_food_event。如果只能凭外形判断，certain 设 false、name_source 填 appearance_guess，name 填猜测的通用品类名（拿不准可留空、name_source 填 unknown），但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
+            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序检测到明显画面变化，但无法按左右移动判断方向。请根据 5 帧的先后顺序判断：能明确看出放进或拿出时，action 填 put_in 或 take_out；确实看不出时才填 unknown。然后挑选标签、外形最清楚的帧，识别物品名称和数量，调用 record_food_event。能确定通用品类和数量时 certain 填 true；只能凭外形判断时 name_source 填 appearance_guess，拿不准才 certain=false（name 填猜测的通用品类名，实在看不出可留空、name_source 填 unknown），但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
 
     public static final String PHONE_RECOGNITION_INSTRUCTIONS = """
             你是家庭食材识别助手。用户用手机拍摄了一段短视频，程序从视频中均匀抽取最多 5 帧，按时间顺序拼成一张编号 1–5 的拼图（上排从左到右 1–3，下排从左到右 4–5）。
@@ -946,7 +946,6 @@ public class OmeVisionRecognitionService {
             return out;
         }
         boolean verified = certain && !name.isEmpty()
-                && ("label_text".equals(nameSource) || "barcode".equals(nameSource))
                 && count != null && count > 0 && !directionUnknown;
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", verified ? "committed" : "need_confirmation");
@@ -1003,8 +1002,9 @@ public class OmeVisionRecognitionService {
         function.put("description", "收到 [观察触发] 后必须调用本工具登记本次动作。"
                 + "name 只填通用品类名（矿泉水/牛奶/鸡蛋等），不填品牌；"
                 + "方向无法判定时 action 填 unknown；"
-                + "只有标签/条码清晰且品类、数量明确时 certain 才为 true，"
-                + "只能凭外形判断时 certain=false、name_source=appearance_guess（name 仍可填猜测的通用品类名，系统会向用户确认）。");
+                + "能确定通用品类和数量时 certain 为 true（系统静默记入库存），"
+                + "拿不准时 certain=false（系统会向用户确认）；"
+                + "凭外形判断时 name_source=appearance_guess。");
         function.put("parameters", params);
 
         Map<String, Object> tool = new LinkedHashMap<>();
