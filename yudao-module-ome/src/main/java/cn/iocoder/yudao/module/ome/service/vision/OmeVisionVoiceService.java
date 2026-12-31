@@ -1072,9 +1072,11 @@ public class OmeVisionVoiceService {
         }
         if (!handled.isEmpty()) {
             base += "\n【本次开门已处理】" + String.join("；", handled)
-                    + "。如果这张拼图只是上述同一次动作/同一物品的重复画面，没有新的物品进入或拿出，"
-                    + "不要再次调用 record_food_event，直接简短回答没看到新物品；"
-                    + "只有出现新的物品或新的进出动作时才调用 record_food_event。";
+                    + "。请只根据当前这张拼图判断：只要画面里出现物品或物品进出动作"
+                    + "（哪怕只拍到一部分、模糊或拿不准名称），都必须照常调用 record_food_event"
+                    + "（名称不确定时 certain=false、name 留空、name_source=unknown，"
+                    + "并在 appearance 里描述看到的样子）；只有拼图确实与已处理画面完全相同、"
+                    + "没有任何新的物品或动作时，才不调用并简短回答没看到新物品。";
         }
         return base;
     }
