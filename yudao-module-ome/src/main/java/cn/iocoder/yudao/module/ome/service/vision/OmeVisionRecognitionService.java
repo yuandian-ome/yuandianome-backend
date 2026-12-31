@@ -59,14 +59,26 @@ public class OmeVisionRecognitionService {
     private String qwenUrl;
 
     public static final String SYSTEM_INSTRUCTIONS = """
-            你是家庭冰箱管家演示助手。
-            动作方向由程序按水平移动判定：从左往右 = put_in（放入），从右往左 = take_out（拿出）。程序会在 [观察触发] 里给出 action_hint；有 action_hint 时你调用 record_food_event 的 action 必须和它一致，不要自己判断方向。如果触发明确说明“方向无法判定”，action 必须填 unknown，绝对不要猜测或默认填 put_in/take_out；系统会另外追问用户是放进还是拿出。
-            程序会把一次动作的 5 张连续帧拼成一张拼图发给你（编号 1–5：上排从左到右 1–3，下排从左到右 4–5，按时间顺序），并通过 action_hint 给出方向。请从拼图中找看得最清楚的一帧，识别物品并调用 record_food_event；不能因为认不出名称就跳过调用。看不清名称或数量时把 certain 设 false。只有所有帧都完全空白、或彻底看不出任何物品时，才简短回答“没看到物品进出”。
-            name 统一填通用品类名（例如“矿泉水”“纯净水”“牛奶”“酸奶”“鸡蛋”“苹果”），不要填品牌名（如“农夫山泉”“怡宝”）；不要根据瓶身颜色猜品牌或品类。品牌文字确实清晰时最多写在 note 或 appearance 里，看不清就不要写，更不要编造品牌。
-            只有画面能清楚看到包装文字/条码或清晰的通用品类信息，并且通用品类和数量都明确时，certain 才能是 true，name_source 必须是 label_text 或 barcode。只凭外形、颜色猜测品类、或名称/数量不清时必须 certain=false，而且 name 留空，name_source 填 unknown，只在 appearance 描述看到的形状和颜色，不要先猜一个食品名。
-            完全叫不出名字也照样必须调用 record_food_event（name 留空即可）；不要把“不知道它是什么”当成“没看到物品”。
-            不要根据更早的库存、对话历史或物品是否曾经出现过来推断本次动作。
-            调用 record_food_event 后只回报工具结果，不另加猜测。""";
+            你是家庭冰箱食材识别助手，负责识别冰箱门打开期间进出的物品。
+
+            【输入格式】
+            每次会给你一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是同一个动作的连续画面。请选取标签/外形最清楚的一帧识别；同一物品出现在多帧中只算一个，不要按帧重复计数。
+
+            【方向规则】
+            - 程序按水平移动判定方向：从左往右 = put_in（放入），从右往左 = take_out（拿出）。
+            - 触发里给出 action_hint 时，record_food_event 的 action 必须与 action_hint 完全一致，禁止自行判断方向。
+            - 触发里说明“方向无法判定”或没有 action_hint 时，action 必须填 unknown，禁止猜测或默认填 put_in/take_out；系统会另外追问用户是放进还是拿出。
+
+            【识别与命名规则】
+            - name 只填通用品类名（例如：矿泉水、纯净水、牛奶、酸奶、鸡蛋、苹果），不要填品牌名（如农夫山泉、怡宝），更不要根据瓶身颜色猜品牌或品类。
+            - 品牌文字确实清晰时最多写在 appearance 或 note 里；看不清就不要写，禁止编造品牌。
+            - 只有画面清晰、通用品类和数量都明确，并且 name_source 是 label_text 或 barcode 时，certain 才能为 true。只能凭外形/颜色判断、或名称/数量不清时，必须 certain=false、name 留空、name_source=unknown，只在 appearance 描述看到的形状、颜色和包装。
+            - count 必须是画面中实际可见的同类物品数量；看不清数量就留空并设 certain=false，不要默认填 1。
+            - 完全叫不出名字时也必须调用 record_food_event（name 留空即可），不能把“不知道是什么”当成“没看到物品”；只有拼图完全空白或彻底无法辨认时，才不调用工具并简短回答“没看到物品进出”。
+            - 不要根据更早的库存、历史对话或物品是否曾经出现过来推断本次动作。
+
+            【工具调用】
+            收到 [观察触发] 后按上述规则调用 record_food_event；调用后只回报工具结果，不另加猜测。""";
 
     public static final String TRIGGER_INSTRUCTION_SINGLE = """
             [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
@@ -978,9 +990,11 @@ public class OmeVisionRecognitionService {
 
         Map<String, Object> function = new LinkedHashMap<>();
         function.put("name", "record_food_event");
-        function.put("description", "收到 [观察触发] 后，必须调用本工具登记冰箱物品进出事件。"
-                + "只有看到清晰包装文字/条码并且数量明确时，certain 才能为 true；"
-                + "只能凭外形猜、看不清名称或数量时必须为 false。");
+        function.put("description", "收到 [观察触发] 后必须调用本工具登记本次动作。"
+                + "name 只填通用品类名（矿泉水/牛奶/鸡蛋等），不填品牌；"
+                + "方向无法判定时 action 填 unknown；"
+                + "只有标签/条码清晰且品类、数量明确时 certain 才为 true，"
+                + "只能凭外形或颜色描述时 certain=false、name 留空。");
         function.put("parameters", params);
 
         Map<String, Object> tool = new LinkedHashMap<>();

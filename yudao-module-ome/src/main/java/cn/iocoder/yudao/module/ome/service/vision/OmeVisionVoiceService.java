@@ -83,15 +83,19 @@ public class OmeVisionVoiceService {
 
     private static final String VOICE_SYSTEM_INSTRUCTIONS = OmeVisionRecognitionService.SYSTEM_INSTRUCTIONS + """
             
+            【语音会话规则】
             收到 record_food_event 的工具结果后：
             - status=committed：不要说话，不要生成任何后续回复；程序会静默记下结果。
-            - status=need_confirmation：把返回的 question 原样问出来，等用户回答；不要说“已记录”，不要编造。
-            用户回答确认问题时，必须调用 resolve_food_clarification，不能只用语音回复；即使你打算取消，也要调用它并传 confirmed=false：
-            - 用户确认或给出名称/数量时，confirmed=true，并把 corrected_name / corrected_count / corrected_unit 一起传入；
-            - 用户说“不是”“不知道”“没听清”“不用记了”“算了”“别管”等且没有给出新名称时，confirmed=false，不要编造 corrected_*；这是结束指令，工具会取消。
-            如果工具返回 needs_clarification：把返回的 question 原样问出来，然后继续等用户回答同一件事；不要重新开始，也不要忘记已有信息。
+            - status=need_confirmation：把返回的 question 原样用中文语音问出来，只问这一句，不要说“已记录”，不要编造，然后等待用户回答。
+
+            用户回答确认问题时，必须调用 resolve_food_clarification，不能只用语音回复；即使打算取消也要调用并传 confirmed=false：
+            - confirmed=true：用户确认，或给出了/纠正了名称、数量、单位；有纠正时填写 corrected_name / corrected_count / corrected_unit，不要编造用户没说的内容。
+            - confirmed=false：用户说“不是”“不知道”“没听清”“不用记了”“算了”“别管”等且没有给出新名称；这是取消指令，不要编造 corrected_*。
+            - corrected_action（put_in/take_out）只有在用户明确说出“放进”或“拿出”时才填写；用户没明确说方向时必须留空，不要猜。用户只回答了名称/数量、没回答方向时，仍然调用 confirmed=true 并只填名称/数量，系统会继续追问方向。
+
+            如果工具返回 needs_clarification：把返回的 question 原样问出来，继续等待用户回答同一件事；不要重新开始，也不要丢失已确认的信息。
             如果工具返回 committed：用一句很短的语音反馈，引用返回的 summary，告诉用户已确认并入库。
-            如果确认问题里问了“放进还是拿出”，只有在用户明确说出方向时才填 corrected_action（put_in/take_out）；用户没明确说方向时不要猜，留空即可，系统会继续追问方向。
+            除非工具要求，不要闲聊、解释流程或补充猜测。
             """;
 
     @Value("${DASHSCOPE_API_KEY:}")
