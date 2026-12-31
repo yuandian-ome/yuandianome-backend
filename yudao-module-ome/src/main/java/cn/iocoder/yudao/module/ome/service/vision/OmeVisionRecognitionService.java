@@ -80,6 +80,7 @@ public class OmeVisionRecognitionService {
             - 只要你能确定通用品类和数量（无论是通过标签/条码，还是清晰的外形、包装，例如透明袋里的鸡蛋、橙色瓶盖白瓶身的牛奶），certain 就填 true，系统会静默记入库存，不再向用户追问；只有确实拿不准品类或数量时才填 certain=false（此时 name/count 可作为待确认的猜测，系统会向用户确认），并在 appearance 描述形状、颜色和包装。
             - count 填画面中实际可见的同类物品数量；看不清数量就留空并设 certain=false，不要默认填 1。
             - 完全叫不出名字时也必须调用 record_food_event（name 留空即可），不能把“不知道是什么”当成“没看到物品”；只有拼图完全空白或彻底无法辨认时，才不调用工具并简短回答“没看到物品进出”。
+            - 如果只能看到包装（如塑料袋、袋子、盒子、包装盒）而看不出里面装的是什么，不要把包装名当成物品名：name 留空、certain=false、name_source=unknown，在 appearance 里描述包装（例如“透明塑料袋，里面似乎装有物品”）；系统会主动追问用户里面是什么、有几个。
             - 不要根据更早的库存、历史对话或物品是否曾经出现过来推断本次动作。
 
             【工具调用】
@@ -936,6 +937,17 @@ public class OmeVisionRecognitionService {
                 && args.get("certain").getAsJsonPrimitive().isBoolean()
                 && args.get("certain").getAsBoolean();
         String note = str(args.get("note"));
+        boolean packagingOnly = isPackagingName(name)
+                || (name.isBlank() && mentionsPackaging(appearance));
+        if (packagingOnly) {
+            // Only the container/packaging was recognized: ask what is inside and how many.
+            if (appearance.isBlank()) appearance = name;
+            name = "";
+            nameSource = "unknown";
+            count = null;
+            unit = "份";
+            certain = false;
+        }
         boolean blank = name.isEmpty() && count == null
                 && (appearance.isEmpty() || containsAny(appearance + " " + note,
                 "无明显", "无变化", "没看到", "未看到", "没有看到", "看不到"));
@@ -958,6 +970,7 @@ public class OmeVisionRecognitionService {
         out.put("appearance", appearance);
         out.put("note", note);
         out.put("verified", verified);
+        out.put("packaging_only", packagingOnly);
         return out;
     }
 
@@ -977,6 +990,37 @@ public class OmeVisionRecognitionService {
     private static boolean containsAny(String s, String... needles) {
         for (String n : needles) if (s.contains(n)) return true;
         return false;
+    }
+
+    /** True when a candidate name refers only to packaging/container, not its contents. */
+    public static boolean isPackagingName(String name) {
+        if (name == null) return false;
+        String x = name.trim();
+        if (x.isEmpty()) return false;
+        String s = x.replaceAll("透明|白色|黑色|红色|蓝色|绿色|黄色|大号|小号|大的|小的|塑料|纸质|纸|密封|保鲜|食品级|的", "");
+        if (s.matches("^(包装|包装袋|包装盒|袋|袋子|盒|盒子|箱|箱子|容器)$")) return true;
+        return s.length() <= 5
+                && s.matches(".*(塑料袋|包装袋|保鲜袋|纸袋|袋子|袋|包装盒|塑料盒|纸盒|盒子|盒|箱子|箱|包装|容器)$");
+    }
+
+    public static boolean mentionsPackaging(String text) {
+        if (text == null) return false;
+        return text.matches(".*(塑料袋|包装袋|保鲜袋|纸袋|袋装|塑料盒|盒子|纸盒|包装盒|保鲜盒|盒装|纸箱|箱子|容器).*");
+    }
+
+    /** Extract a short packaging description for the clarification question. */
+    public static String packagingLabel(String appearance) {
+        String a = appearance == null ? "" : appearance.trim();
+        if (a.isEmpty()) return "包装";
+        int cut = a.length();
+        for (String sep : new String[]{",", "，", "。", "；", ";", "、", "里面", "里装", "装的"}) {
+            int idx = a.indexOf(sep);
+            if (idx > 0 && idx < cut) cut = idx;
+        }
+        String prefix = a.substring(0, cut).trim();
+        prefix = prefix.replaceFirst("^(一个|一只|一件|一包|一袋|一盒|这个|那个|透明)", "");
+        if (!prefix.isEmpty() && prefix.length() <= 16 && mentionsPackaging(prefix)) return prefix;
+        return a.length() <= 16 ? a : prefix.isEmpty() ? "包装" : prefix;
     }
 
     public static List<Map<String, Object>> buildTools() {

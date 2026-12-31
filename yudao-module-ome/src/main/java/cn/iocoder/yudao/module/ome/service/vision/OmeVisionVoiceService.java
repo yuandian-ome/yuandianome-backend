@@ -504,6 +504,9 @@ public class OmeVisionVoiceService {
                     live.session.getSessionNo(), args);
             Map<String, Object> result = recognitionService.normalizeToolResult(args, hint);
             String status = str(result.get("status"));
+            if (Boolean.TRUE.equals(result.get("packaging_only"))) {
+                logTiming(live, "packaging_only", tObserve);
+            }
             if (directionUncertain) {
                 if ("error".equals(status)) {
                     logTiming(live, "observe_retry", tObserve, "reason=no_food detail=invalid_action");
@@ -888,7 +891,16 @@ public class OmeVisionVoiceService {
             String u = cleanUserValue(str(args.get("corrected_unit")));
             if (!u.isBlank()) c.result.put("unit", u);
         }
-        if (str(c.result.get("name")).isBlank()) {
+        String currentName = str(c.result.get("name"));
+        boolean stillPackaging = Boolean.TRUE.equals(c.result.get("packaging_only"))
+                && OmeVisionRecognitionService.isPackagingName(currentName);
+        if (currentName.isBlank() || stillPackaging) {
+            if (stillPackaging) {
+                // User only repeated the packaging name; clear it and ask what's inside again.
+                c.result.put("name", "");
+                c.result.put("name_source", "unknown");
+                c.question = makeQuestion(c.result);
+            }
             // We still don't know the name; keep the same candidate awaiting and ask again.
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("status", "needs_clarification");
@@ -902,6 +914,31 @@ public class OmeVisionVoiceService {
             logTiming(live, "question_repeat_speak", tRepeat);
             sendSpeakDone(live, "question", c.id);
             return;
+        }
+        if (Boolean.TRUE.equals(c.result.get("packaging_only"))) {
+            if (toInt(c.result.get("count")) == null) {
+                String name = str(c.result.get("name"));
+                String action = str(c.result.get("action"));
+                String verb = "put_in".equals(action) ? "放进" : "拿出";
+                String lead = Boolean.TRUE.equals(c.result.get("direction_uncertain"))
+                        ? "你刚是放进冰箱还是拿出冰箱的" : "你刚" + verb + "冰箱的";
+                String countQuestion = lead + name + "，有几个？";
+                c.question = countQuestion;
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("status", "needs_clarification");
+                out.put("question", countQuestion);
+                sendFunctionOutput(live, call, out);
+                sendJson(live, obj("type", "question", "candidateId", c.id,
+                        "status", "need_confirmation", "question", countQuestion));
+                long tRepeat = System.nanoTime();
+                sendSpeakStart(live, "question", c.id);
+                awaitTurn(live, FOLLOW_UP_QUESTION + countQuestion,
+                        Arrays.asList(OmniRealtimeModality.AUDIO, OmniRealtimeModality.TEXT), 45);
+                logTiming(live, "count_repeat_speak", tRepeat);
+                sendSpeakDone(live, "question", c.id);
+                return;
+            }
+            c.result.put("packaging_only", false);
         }
         if (Boolean.TRUE.equals(c.result.get("direction_uncertain"))) {
             String name = str(c.result.get("name"));
@@ -1253,6 +1290,10 @@ public class OmeVisionVoiceService {
         String unit = str(r.get("unit"));
         if (unit.isBlank()) unit = "份";
         String appearance = str(r.get("appearance")).trim();
+        if (Boolean.TRUE.equals(r.get("packaging_only"))) {
+            return lead + "那个" + OmeVisionRecognitionService.packagingLabel(appearance)
+                    + "里装的是什么？有几个？";
+        }
         if (!name.isBlank()) {
             Integer count = toInt(r.get("count"));
             if (count != null && count > 0) {
