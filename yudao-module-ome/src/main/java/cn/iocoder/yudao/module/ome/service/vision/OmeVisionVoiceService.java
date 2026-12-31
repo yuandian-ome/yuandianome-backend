@@ -75,7 +75,8 @@ public class OmeVisionVoiceService {
     private static final String FOLLOW_UP_QUESTION = "请把下面这句确认问题原样用中文语音说出来，只问这一句，不要补充解释，然后等待用户回答：\n";
     private static final String ANSWER_INSTRUCTION = "用户已回答刚确认的问题。必须调用 resolve_food_clarification 工具，不能只用语音回复；"
             + "confirmed=true 表示确认或用户给出了正确名称/数量，confirmed=false 表示否认或不知道。"
-            + "若有用户纠正，请填 corrected_name / corrected_count / corrected_unit，并带上 clarification_id。";
+            + "若有用户纠正，请填 corrected_name / corrected_count / corrected_unit，并带上 clarification_id。"
+            + "如果用户回答里说明了是放进还是拿出（或问题问了这个），请填 corrected_action 为 put_in 或 take_out。";
     private static final String RESOLVE_SPOKEN_ACK = "用户已确认后，请只用一句很短的语音告诉用户：已确认，关门后会统一记入库存。不要多问。";
     private static final String QUESTION_SPOKEN_ACK = "请用一句很短的语音向用户确认已取消这次记录。不要多问。";
 
@@ -89,6 +90,7 @@ public class OmeVisionVoiceService {
             - 用户说“不是”“不知道”“没听清”“不用记了”“算了”“别管”等且没有给出新名称时，confirmed=false，不要编造 corrected_*；这是结束指令，工具会取消。
             如果工具返回 needs_clarification：把返回的 question 原样问出来，然后继续等用户回答同一件事；不要重新开始，也不要忘记已有信息。
             如果工具返回 committed：用一句很短的语音反馈，引用返回的 summary，告诉用户已确认并入库。
+            如果确认问题里问了“放进还是拿出”，用户回答中说明了方向，也必须调用 resolve_food_clarification 并填 corrected_action（put_in/take_out）。
             """;
 
     @Value("${DASHSCOPE_API_KEY:}")
@@ -431,16 +433,26 @@ public class OmeVisionVoiceService {
             logTiming(live, "decode_frames", tStage, "frames=" + decoded.size());
             tStage = System.nanoTime();
             OmeVisionRecognitionService.Direction d = recognitionService.estimateDirectionFromPositionsDecoded(decoded);
-            logTiming(live, "direction", tStage, "hint=" + d.hint + " dx=" + d.dx);
+            logTiming(live, "direction", tStage, "hint=" + d.hint + " dx=" + d.dx
+                    + " motion=" + String.format(java.util.Locale.ROOT, "%.4f", d.motion));
             String hint = d.hint;
             if (hint == null && inputActionHint != null
                     && ("put_in".equals(inputActionHint) || "take_out".equals(inputActionHint))) {
                 hint = inputActionHint;
             }
+            boolean directionUncertain = false;
             if (hint == null) {
-                logTiming(live, "observe_retry", tObserve, "reason=direction_unknown dx=" + d.dx);
-                sendObserveRetry(live, "direction_unknown", "没看清左右方向，请再放一次或拿一次");
-                return;
+                if (d.motion >= 0.008) {
+                    // There is a real visible action (e.g. lifting/placing vertically);
+                    // don't drop it: let Qwen identify the item and infer/ask direction.
+                    directionUncertain = true;
+                    logTiming(live, "direction_uncertain", tObserve, "motion=" + d.motion);
+                } else {
+                    logTiming(live, "observe_retry", tObserve, "reason=direction_unknown dx=" + d.dx
+                            + " motion=" + d.motion);
+                    sendObserveRetry(live, "direction_unknown", "没看清左右方向，请再放一次或拿一次");
+                    return;
+                }
             }
             tStage = System.nanoTime();
             String sheet = recognitionService.makeContactSheetDecoded(decoded);
@@ -469,7 +481,7 @@ public class OmeVisionVoiceService {
             live.conversation.appendAudio(Base64.getEncoder().encodeToString(new byte[32000]));
             live.conversation.appendVideo(sheet);
             live.conversation.commit();
-            ActiveTurn turn = awaitTurn(live, buildObserveTrigger(live, hint),
+            ActiveTurn turn = awaitTurn(live, buildObserveTrigger(live, hint, directionUncertain),
                     Collections.singletonList(OmniRealtimeModality.TEXT), 75);
             logTiming(live, "round1_recognize", tQwen);
 
@@ -482,6 +494,14 @@ public class OmeVisionVoiceService {
             JsonObject args = parseArgs(recordCall);
             Map<String, Object> result = recognitionService.normalizeToolResult(args, hint);
             String status = str(result.get("status"));
+            if (directionUncertain && "error".equals(status)) {
+                logTiming(live, "observe_retry", tObserve, "reason=no_food detail=invalid_action");
+                sendObserveRetry(live, "no_food", "没看清物品，请把物品对着镜头再试一次");
+                return;
+            }
+            if (directionUncertain && ("committed".equals(status) || "need_confirmation".equals(status))) {
+                result.put("direction_uncertain", true);
+            }
             if (!"committed".equals(status) && !"need_confirmation".equals(status)) {
                 sendFunctionOutput(live, recordCall, result);
                 if ("no_visible_change".equals(status)) {
@@ -816,6 +836,11 @@ public class OmeVisionVoiceService {
             sendJson(live, obj("type", "answer_done", "candidateId", c.id));
             return;
         }
+        String correctedAction = str(args.get("corrected_action"));
+        if ("put_in".equals(correctedAction) || "take_out".equals(correctedAction)) {
+            c.result.put("action", correctedAction);
+            c.result.put("direction_uncertain", false);
+        }
         String corrected = args.has("corrected_name") ? cleanUserValue(str(args.get("corrected_name"))) : "";
         if (!corrected.isBlank()) {
             c.result.put("name", corrected);
@@ -1053,9 +1078,12 @@ public class OmeVisionVoiceService {
      * device keeps observing; tell Qwen what was already handled in this session so
      * the same item/action isn't recorded twice.
      */
-    private String buildObserveTrigger(LiveVoice live, String hint) {
-        String base = OmeVisionRecognitionService.ACTION_HINT_INSTRUCTIONS.get(hint)
-                + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_SINGLE;
+    private String buildObserveTrigger(LiveVoice live, String hint, boolean directionUncertain) {
+        String base = directionUncertain
+                ? OmeVisionRecognitionService.UNKNOWN_DIRECTION_INSTRUCTION
+                    + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_DIRECTION_UNKNOWN
+                : OmeVisionRecognitionService.ACTION_HINT_INSTRUCTIONS.get(hint)
+                    + "\n" + OmeVisionRecognitionService.TRIGGER_INSTRUCTION_SINGLE;
         List<String> handled = new ArrayList<>();
         synchronized (live.lock) {
             for (Candidate c : live.candidates) {
@@ -1145,6 +1173,8 @@ public class OmeVisionVoiceService {
     private String makeQuestion(Map<String, Object> r) {
         String action = str(r.get("action"));
         String verb = "put_in".equals(action) ? "放进" : "拿出";
+        String lead = Boolean.TRUE.equals(r.get("direction_uncertain"))
+                ? "你刚放进还是拿出冰箱的" : "你刚" + verb + "冰箱的";
         String name = str(r.get("name"));
         String source = str(r.get("name_source"));
         String unit = str(r.get("unit"));
@@ -1154,14 +1184,14 @@ public class OmeVisionVoiceService {
         if (labelled) {
             Integer count = toInt(r.get("count"));
             if (count != null && count > 0) {
-                return "你刚" + verb + "冰箱的" + name + "，数量是 " + count + " " + unit + "，对吗？";
+                return lead + name + "，数量是 " + count + " " + unit + "，对吗？";
             }
-            return "你刚" + verb + "冰箱的" + name + "，有几" + unit + "？";
+            return lead + name + "，有几" + unit + "？";
         }
         if (!appearance.isBlank()) {
-            return "你刚" + verb + "冰箱的那个" + appearance + "是什么？有几个？";
+            return lead + "那个" + appearance + "是什么？有几个？";
         }
-        return "你刚" + verb + "冰箱的那个东西是什么？有几个？";
+        return lead + "那个东西是什么？有几个？";
     }
 
     private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
@@ -1198,6 +1228,7 @@ public class OmeVisionVoiceService {
         props.put("corrected_name", prop("string", "用户纠正后的名称；没有纠正可不填", null));
         props.put("corrected_count", prop("integer", "用户纠正后的数量；没有纠正可不填", null));
         props.put("corrected_unit", prop("string", null, null));
+        props.put("corrected_action", prop("string", "用户回答中说明了放进/拿出时填写", List.of("put_in", "take_out")));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("type", "object");
         params.put("properties", props);

@@ -60,7 +60,7 @@ public class OmeVisionRecognitionService {
 
     public static final String SYSTEM_INSTRUCTIONS = """
             你是家庭冰箱管家演示助手。
-            动作方向由程序按水平移动判定：从左往右 = put_in（放入），从右往左 = take_out（拿出）。程序会在 [观察触发] 里给出 action_hint；你调用 record_food_event 时 action 必须和 action_hint 一致，不要自己判断方向。
+            动作方向通常由程序按水平移动判定：从左往右 = put_in（放入），从右往左 = take_out（拿出）。程序会在 [观察触发] 里给出 action_hint；有 action_hint 时你调用 record_food_event 的 action 必须和它一致，不要自己判断方向。如果触发明确说明“方向无法判定”，则根据拼图里手/物品的移动趋势或进出动作自行推断 put_in 或 take_out，拿不准时填 put_in 并在 note 注明方向未确定。
             程序会把一次动作的 5 张连续帧拼成一张拼图发给你（编号 1–5：上排从左到右 1–3，下排从左到右 4–5，按时间顺序），并通过 action_hint 给出方向。请从拼图中找看得最清楚的一帧，识别物品并调用 record_food_event；不能因为认不出名称就跳过调用。看不清名称或数量时把 certain 设 false。只有所有帧都完全空白、或彻底看不出任何物品时，才简短回答“没看到物品进出”。
             只有画面能清楚看到包装文字或条码，并且名称、数量都明确时，certain 才能是 true，name_source 必须是 label_text 或 barcode。只凭外形猜、名称/数量不清时必须 certain=false，而且 name 留空，name_source 填 unknown，只在 appearance 描述看到的形状和颜色，不要先猜一个食品名。
             完全叫不出名字也照样必须调用 record_food_event（name 留空即可）；不要把“不知道它是什么”当成“没看到物品”。
@@ -69,6 +69,12 @@ public class OmeVisionRecognitionService {
 
     public static final String TRIGGER_INSTRUCTION_SINGLE = """
             [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序已通过连续帧确认发生了动作，并给出 action_hint；不要自己猜方向。请挑选标签、外形最清楚的帧，识别物品名称和数量，并调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
+
+    public static final String UNKNOWN_DIRECTION_INSTRUCTION =
+            "【方向判定】本次程序无法从左右移动判断是放入还是拿出。请根据拼图中手/物品的移动趋势或进出冰箱动作，自行推断 action（put_in=放入，take_out=拿出）；拿不准时 action 填 put_in 并在 note 注明“方向未确定”。";
+
+    public static final String TRIGGER_INSTRUCTION_DIRECTION_UNKNOWN = """
+            [动作拼图] 这是一张 5 帧拼图：编号 1–5（上排从左到右 1–3，下排从左到右 4–5）按时间顺序排列，是这次动作的 5 张候选帧。程序检测到明显画面变化，但无法判断方向。请根据画面推断 action，并挑选标签、外形最清楚的帧，识别物品名称和数量，调用 record_food_event。如果只能描述外形，certain 设 false、name 留空、name_source 填 unknown，但仍然必须调用；只有拼图里的画面全都空白或彻底无法辨认时，才简短说没看到物品。""";
 
     public static final String PHONE_RECOGNITION_INSTRUCTIONS = """
             你是家庭食材识别助手。用户用手机拍摄了一段短视频，程序从视频中均匀抽取最多 5 帧，按时间顺序拼成一张编号 1–5 的拼图（上排从左到右 1–3，下排从左到右 4–5）。
@@ -626,10 +632,17 @@ public class OmeVisionRecognitionService {
     public static class Direction {
         public String hint;
         public Double dx;
+        /** Max fraction of changed pixels vs frame 0 (any direction). */
+        public double motion;
 
         Direction(String hint, Double dx) {
+            this(hint, dx, 0.0);
+        }
+
+        Direction(String hint, Double dx, double motion) {
             this.hint = hint;
             this.dx = dx;
+            this.motion = motion;
         }
     }
 
@@ -647,7 +660,7 @@ public class OmeVisionRecognitionService {
 
     public Direction estimateDirectionFromPositionsDecoded(List<BufferedImage> frames) {
         if (frames == null || frames.size() < 3) {
-            return new Direction(null, null);
+            return new Direction(null, null, 0.0);
         }
         try {
             int w = 320, h = 180;
@@ -668,35 +681,41 @@ public class OmeVisionRecognitionService {
                 }
             }
             List<int[]> rows = new ArrayList<>(); // [i, area, cx10]
+            int maxChanged = 0;
             for (int i = 1; i < gray.length; i++) {
                 boolean[][] mask = new boolean[h][w];
+                int changed = 0;
                 for (int y = 0; y < h; y++) {
                     for (int x = 0; x < w; x++) {
-                        mask[y][x] = Math.abs(gray[i][y * w + x] - gray[0][y * w + x]) > 25;
+                        boolean m = Math.abs(gray[i][y * w + x] - gray[0][y * w + x]) > 25;
+                        mask[y][x] = m;
+                        if (m) changed++;
                     }
                 }
+                if (changed > maxChanged) maxChanged = changed;
                 int[] comp = largestComponent(mask, w, h);
                 if (comp[0] >= 20) {
                     rows.add(new int[]{i, comp[0], (int) Math.round(comp[1] * 10)});
                 }
             }
+            double motion = maxChanged / (double) (w * h);
             if (rows.size() < 2) {
-                return new Direction(null, null);
+                return new Direction(null, null, motion);
             }
             int biggest = 0;
             for (int[] r : rows) biggest = Math.max(biggest, r[1]);
             List<int[]> sig = new ArrayList<>();
             for (int[] r : rows) if (r[1] >= biggest * 0.15) sig.add(r);
             if (sig.size() < 2) {
-                return new Direction(null, null);
+                return new Direction(null, null, motion);
             }
             double dx = (sig.get(sig.size() - 1)[2] - sig.get(0)[2]) / 10.0 / 320.0;
-            if (dx > 0.08) return new Direction("put_in", dx);
-            if (dx < -0.08) return new Direction("take_out", dx);
-            return new Direction(null, dx);
+            if (dx > 0.08) return new Direction("put_in", dx, motion);
+            if (dx < -0.08) return new Direction("take_out", dx, motion);
+            return new Direction(null, dx, motion);
         } catch (Exception ex) {
             log.warn("[position] skipped", ex);
-            return new Direction(null, null);
+            return new Direction(null, null, 0.0);
         }
     }
 
