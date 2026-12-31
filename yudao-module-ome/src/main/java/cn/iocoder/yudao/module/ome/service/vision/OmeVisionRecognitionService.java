@@ -566,7 +566,19 @@ public class OmeVisionRecognitionService {
         return image;
     }
 
+    /** Decode all JPEG/data-url frames once so direction + contact sheet share the decode. */
+    public List<BufferedImage> decodeFrames(List<String> frames) throws Exception {
+        List<BufferedImage> out = new ArrayList<>();
+        if (frames == null) return out;
+        for (String f : frames) out.add(decode(f));
+        return out;
+    }
+
     public String makeContactSheet(List<String> frames) throws Exception {
+        return makeContactSheetDecoded(decodeFrames(frames));
+    }
+
+    public String makeContactSheetDecoded(List<BufferedImage> frames) throws Exception {
         final int tw = 256, th = 144, top = 24;
         int n = Math.min(5, frames.size());
         BufferedImage sheet = new BufferedImage(tw * n, th + top, BufferedImage.TYPE_INT_RGB);
@@ -577,7 +589,7 @@ public class OmeVisionRecognitionService {
             g.fillRect(0, 0, sheet.getWidth(), sheet.getHeight());
             g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
             for (int i = 0; i < n; i++) {
-                BufferedImage im = decode(frames.get(i));
+                BufferedImage im = frames.get(i);
                 double scale = Math.min((tw - 4.0) / im.getWidth(), (th - 4.0) / im.getHeight());
                 int nw = Math.max(1, (int) Math.round(im.getWidth() * scale));
                 int nh = Math.max(1, (int) Math.round(im.getHeight() * scale));
@@ -619,10 +631,22 @@ public class OmeVisionRecognitionService {
             return new Direction(null, null);
         }
         try {
+            return estimateDirectionFromPositionsDecoded(decodeFrames(frames));
+        } catch (Exception ex) {
+            log.warn("[position] skipped", ex);
+            return new Direction(null, null);
+        }
+    }
+
+    public Direction estimateDirectionFromPositionsDecoded(List<BufferedImage> frames) {
+        if (frames == null || frames.size() < 3) {
+            return new Direction(null, null);
+        }
+        try {
             int w = 320, h = 180;
             int[][] gray = new int[Math.min(5, frames.size())][w * h];
             for (int i = 0; i < gray.length; i++) {
-                BufferedImage im = decode(frames.get(i));
+                BufferedImage im = frames.get(i);
                 BufferedImage scaled = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
                 Graphics2D g = scaled.createGraphics();
                 g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);

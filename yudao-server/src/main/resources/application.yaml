@@ -490,5 +490,9 @@ ome:
     # WebSocket 无入站消息超过该时间后回收僵尸连接（<=0 关闭）；硬件/小程序按 15-20 秒发送 ping
     ws-idle-timeout-ms: ${OME_VISION_WS_IDLE_TIMEOUT_MS:240000}
     phone-ws-idle-timeout-ms: ${OME_VISION_PHONE_WS_IDLE_TIMEOUT_MS:240000}
+    # 固定确认播报使用离线预生成的 PCM（同一 Omni 音色），不再跑第 4 轮 Omni
+    cached-ack-enabled: ${OME_VISION_CACHED_ACK_ENABLED:true}
+    # end() 写库前等待异步 5 帧入库的最长时间
+    frame-io-timeout-ms: ${OME_VISION_FRAME_IO_TIMEOUT_MS:2000}
 
 debug: false

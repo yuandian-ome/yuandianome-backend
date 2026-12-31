@@ -34,7 +34,10 @@ import java.util.concurrent.Executors;
  *   {"type":"audio_end"}
  *   {"type":"text_answer","text":"牛奶"}
  *   {"type":"end","reason":"door_closed"|"timeout"}
- * Outbound JSON: ready / question / audio / text_delta / candidate / answer_ack / ended / error
+ * Outbound JSON: ready / question / audio / text_delta / candidate / answer_ack / ended /
+ *                observe_retry / error
+ *   observe_retry asks the device to recapture while the door stays open (soft outcome
+ *   for direction_unknown / no_food instead of a fatal error).
  */
 @Slf4j
 public class OmeVisionVoiceWebSocketHandler extends TextWebSocketHandler {
